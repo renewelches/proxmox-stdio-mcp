@@ -5,13 +5,14 @@ import json
 from mcp.server.mcpserver import MCPServer
 
 from proxmox_mcp.auth import create_proxmox_client
+from proxmox_mcp.confirm import READ
 from proxmox_mcp.errors import handle_proxmox_error
 
 
 def register(mcp: MCPServer) -> None:
     """Register task tracking tools with the MCP server."""
 
-    @mcp.tool()
+    @mcp.tool(title="Get task status", annotations=READ)
     @handle_proxmox_error('["perm", "/nodes/{node}", ["Sys.Audit"]]')
     def get_task_status(node: str, upid: str) -> str:
         """Get the status of a Proxmox task by its UPID.
@@ -30,7 +31,7 @@ def register(mcp: MCPServer) -> None:
         status = proxmox.nodes(node).tasks(upid).status.get()
         return json.dumps(status, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="Get task log", annotations=READ)
     @handle_proxmox_error('["perm", "/nodes/{node}", ["Sys.Audit"]]')
     def get_task_log(node: str, upid: str, start: int = 0, limit: int = 50) -> str:
         """Get the log output of a Proxmox task.
@@ -49,7 +50,7 @@ def register(mcp: MCPServer) -> None:
         log = proxmox.nodes(node).tasks(upid).log.get(start=start, limit=limit)
         return json.dumps(log, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="List node tasks", annotations=READ)
     @handle_proxmox_error('["perm", "/nodes/{node}", ["Sys.Audit"]]')
     def list_node_tasks(node: str, limit: int = 20) -> str:
         """List recent tasks on a node.

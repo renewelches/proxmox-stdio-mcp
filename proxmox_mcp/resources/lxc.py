@@ -5,6 +5,7 @@ import json
 from mcp.server.mcpserver import MCPServer
 
 from proxmox_mcp.auth import create_proxmox_client
+from proxmox_mcp.confirm import READ
 from proxmox_mcp.errors import handle_proxmox_error
 from proxmox_mcp.formatting import format_response
 
@@ -12,7 +13,7 @@ from proxmox_mcp.formatting import format_response
 def register(mcp: MCPServer) -> None:
     """Register all LXC resources with the MCP server."""
 
-    @mcp.tool()
+    @mcp.tool(title="List node LXC containers", annotations=READ)
     @mcp.resource("proxmox://nodes/{node}/lxc")
     @handle_proxmox_error('["perm", "/vms/{vmid}", ["VM.Audit"]]')
     def get_node_lxcs(node: str) -> str:
@@ -21,7 +22,7 @@ def register(mcp: MCPServer) -> None:
         lxcs = proxmox.nodes(node).lxc.get()
         return json.dumps(format_response(lxcs), indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="List all LXC containers", annotations=READ)
     @mcp.resource("proxmox://lxc")
     @handle_proxmox_error('["perm", "/", ["VM.Audit"]]')
     def get_all_lxcs() -> str:
@@ -35,7 +36,7 @@ def register(mcp: MCPServer) -> None:
             result[node_name] = format_response(lxcs)
         return json.dumps(result, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="Get LXC status", annotations=READ)
     @mcp.resource("proxmox://nodes/{node}/lxc/{vmid}/status")
     @handle_proxmox_error('["perm", "/vms/{vmid}", ["VM.Audit"]]')
     def get_lxc_status(node: str, vmid: str) -> str:
@@ -44,7 +45,7 @@ def register(mcp: MCPServer) -> None:
         status = proxmox.nodes(node).lxc(vmid).status.current.get()
         return json.dumps(format_response(status), indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="Get LXC config", annotations=READ)
     @mcp.resource("proxmox://nodes/{node}/lxc/{vmid}/config")
     @handle_proxmox_error('["perm", "/vms/{vmid}", ["VM.Audit"]]')
     def get_lxc_config(node: str, vmid: str) -> str:

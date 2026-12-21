@@ -1,6 +1,7 @@
 """Error handling for Proxmox API calls with permission-aware messages."""
 
 import functools
+import inspect
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -45,8 +46,25 @@ def _format_permission_error(
     return f"Proxmox API error ({status_code}): {content}"
 
 
+def _to_proxmox_error(exc: Exception, required_permission: str) -> ProxmoxError:
+    """Map a proxmoxer/requests exception to a ProxmoxError message."""
+    if isinstance(exc, ResourceException):
+        msg = _format_permission_error(exc.status_code, exc.content, required_permission)
+        logger.error(msg)
+        return ProxmoxError(msg)
+    if isinstance(exc, ValueError):
+        return ProxmoxError(str(exc))
+    if isinstance(exc, requests.RequestException):
+        # Unreachable host, TLS verification failure, timeout.
+        return ProxmoxError(f"Cannot reach Proxmox: {exc}")
+    raise exc  # pragma: no cover - callers only catch known exception types
+
+
 def handle_proxmox_error(required_permission: str) -> Callable:
     """Decorator that catches proxmoxer errors and returns clear messages.
+
+    Works on sync and async functions alike; an async function is wrapped in
+    an async wrapper so the SDK sees it as async.
 
     Args:
         required_permission: Human-readable permission requirement,
@@ -54,19 +72,23 @@ def handle_proxmox_error(required_permission: str) -> Callable:
     """
 
     def decorator(fn: Callable) -> Callable:
+        if inspect.iscoroutinefunction(fn):
+
+            @functools.wraps(fn)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                try:
+                    return await fn(*args, **kwargs)
+                except (ResourceException, ValueError, requests.RequestException) as exc:
+                    raise _to_proxmox_error(exc, required_permission) from exc
+
+            return async_wrapper
+
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 return fn(*args, **kwargs)
-            except ResourceException as exc:
-                msg = _format_permission_error(exc.status_code, exc.content, required_permission)
-                logger.error(msg)
-                raise ProxmoxError(msg) from exc
-            except ValueError as exc:
-                raise ProxmoxError(str(exc)) from exc
-            except requests.RequestException as exc:
-                # Unreachable host, TLS verification failure, timeout.
-                raise ProxmoxError(f"Cannot reach Proxmox: {exc}") from exc
+            except (ResourceException, ValueError, requests.RequestException) as exc:
+                raise _to_proxmox_error(exc, required_permission) from exc
 
         return wrapper
 
