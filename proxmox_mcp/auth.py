@@ -6,20 +6,8 @@ from proxmoxer import ProxmoxAPI
 logger = logging.getLogger(__name__)
 
 
-def create_proxmox_client() -> ProxmoxAPI:
-    """Create a Proxmox API client using environment variables.
-
-    Authentication priority:
-    1. Username + Password (if both PROXMOX_USER and PROXMOX_PASSWORD are set)
-    2. API Token (if both PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET are set)
-
-    Required environment variables:
-    - PROXMOX_HOST: Proxmox host (e.g. "pve.example.com" or "192.168.1.100")
-
-    Optional:
-    - PROXMOX_PORT: Port number (default: 8006)
-    - PROXMOX_VERIFY_SSL: SSL verification, "true" or "false" (default: "true")
-    """
+def _host_port() -> tuple[str, int]:
+    """Parse PROXMOX_HOST/PROXMOX_PORT into (host, port)."""
     host = os.environ.get("PROXMOX_HOST")
     if not host:
         raise ValueError("PROXMOX_HOST environment variable is required")
@@ -34,6 +22,24 @@ def create_proxmox_client() -> ProxmoxAPI:
         os.environ.setdefault("PROXMOX_PORT", port_str.rstrip("/"))
 
     port = int(os.environ.get("PROXMOX_PORT", "8006"))
+    return host, port
+
+
+def create_proxmox_client() -> ProxmoxAPI:
+    """Create a Proxmox API client using environment variables.
+
+    Authentication priority:
+    1. Username + Password (if both PROXMOX_USER and PROXMOX_PASSWORD are set)
+    2. API Token (if both PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET are set)
+
+    Required environment variables:
+    - PROXMOX_HOST: Proxmox host (e.g. "pve.example.com" or "192.168.1.100")
+
+    Optional:
+    - PROXMOX_PORT: Port number (default: 8006)
+    - PROXMOX_VERIFY_SSL: SSL verification, "true" or "false" (default: "true")
+    """
+    host, port = _host_port()
     verify_ssl = os.environ.get("PROXMOX_VERIFY_SSL", "true").lower() == "true"
 
     user = os.environ.get("PROXMOX_USER")
