@@ -25,8 +25,8 @@ from mcp import Client
 from mcp.types import TextContent
 from proxmoxer.core import ResourceException
 
+import proxmox_mcp.guests as guests
 import proxmox_mcp.resources.nodes as nodes
-import proxmox_mcp.tools.lifecycle as lifecycle
 from proxmox_mcp.server import mcp
 
 
@@ -122,7 +122,7 @@ async def _run() -> int:
 
     # Token flow (client without elicitation).
     fake, counter = _fake_proxmox()
-    lifecycle.create_proxmox_client = lambda: fake
+    guests.create_proxmox_client = lambda: fake
     token = None
     async with Client(mcp) as client:
         result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
@@ -181,7 +181,7 @@ async def _run() -> int:
     async def accept(_context, _params):
         return types.ElicitResult(action="accept", content={"confirm": True})
 
-    lifecycle.create_proxmox_client = lambda: fake
+    guests.create_proxmox_client = lambda: fake
     async with Client(mcp, elicitation_callback=decline, mode="legacy") as client:
         result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
         text = await _text(result)
@@ -215,7 +215,10 @@ async def _run() -> int:
     finally:
         os.environ.pop("PROXMOX_MCP_READ_ONLY", None)
 
-    print(f"ok: version {expected}, {len(tools)} tools, {len(resources)} resources, errors surface")
+    print(
+        f"ok: version {expected}, {len(tools)} tools, {len(resources)} resources, "
+        "errors surface, confirm guard ok"
+    )
     return 0
 
 

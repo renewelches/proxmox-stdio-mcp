@@ -8,6 +8,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import READ, destructive, ensure_writable, mutating, require_confirmation
 from proxmox_mcp.errors import handle_proxmox_error
+from proxmox_mcp.guests import guest_preview
 
 ALLOWED_COMMANDS = ["apt-get update", "apt-get upgrade -y", "apt-get dist-upgrade -y"]
 
@@ -20,16 +21,6 @@ def _validate_command(command: str) -> None:
             f"Command not allowed: '{command}'. "
             f"Only the following commands are permitted: {', '.join(ALLOWED_COMMANDS)}"
         )
-
-
-def _guest_status(proxmox, node: str, vmid: int, kind: str):
-    """Fetch name/status of a guest for the confirmation preview."""
-
-    def _get():
-        target = proxmox.nodes(node).lxc(vmid) if kind == "lxc" else proxmox.nodes(node).qemu(vmid)
-        return target.status.current.get()
-
-    return _get()
 
 
 def register(mcp: MCPServer) -> None:
@@ -127,15 +118,7 @@ def register(mcp: MCPServer) -> None:
         Permission required: VM.Console on /vms/{vmid}
         """
         _validate_command(command)
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "lxc", "effect": f"exec: {command}"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "lxc")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "lxc", f"exec: {command}")
         await require_confirmation(
             ctx,
             tool="lxc_exec_update",
@@ -193,15 +176,7 @@ def register(mcp: MCPServer) -> None:
         Permission required: VM.Monitor on /vms/{vmid}
         """
         _validate_command(command)
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "qemu", "effect": f"exec: {command}"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "qemu")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "qemu", f"exec: {command}")
         await require_confirmation(
             ctx,
             tool="vm_exec_update",

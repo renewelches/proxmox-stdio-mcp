@@ -8,16 +8,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import destructive, ensure_writable, mutating, require_confirmation
 from proxmox_mcp.errors import handle_proxmox_error
-
-
-def _guest_status(proxmox, node: str, vmid: int, kind: str):
-    """Fetch name/status of a guest for the confirmation preview."""
-
-    def _get():
-        target = proxmox.nodes(node).lxc(vmid) if kind == "lxc" else proxmox.nodes(node).qemu(vmid)
-        return target.status.current.get()
-
-    return _get()
+from proxmox_mcp.guests import guest_preview
 
 
 def register(mcp: MCPServer) -> None:
@@ -62,15 +53,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "lxc", "effect": "hard stop"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "lxc")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "lxc", "hard stop")
         await require_confirmation(
             ctx,
             tool="lxc_stop",
@@ -105,15 +88,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "lxc", "effect": "graceful shutdown"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "lxc")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "lxc", "graceful shutdown")
         await require_confirmation(
             ctx,
             tool="lxc_shutdown",
@@ -153,15 +128,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "lxc", "effect": "suspend (freeze)"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "lxc")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "lxc", "suspend (freeze)")
         await require_confirmation(
             ctx,
             tool="lxc_suspend",
@@ -215,15 +182,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "lxc", "effect": "reboot"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "lxc")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "lxc", "reboot")
         await require_confirmation(
             ctx,
             tool="lxc_reboot",
@@ -291,15 +250,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "qemu", "effect": "hard stop"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "qemu")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "qemu", "hard stop")
         await require_confirmation(
             ctx,
             tool="vm_stop",
@@ -334,15 +285,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "qemu", "effect": "graceful shutdown"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "qemu")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "qemu", "graceful shutdown")
         await require_confirmation(
             ctx,
             tool="vm_shutdown",
@@ -382,15 +325,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "qemu", "effect": "suspend (freeze)"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "qemu")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "qemu", "suspend (freeze)")
         await require_confirmation(
             ctx,
             tool="vm_suspend",
@@ -456,15 +391,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        proxmox = create_proxmox_client()
-        preview = {"node": node, "vmid": vmid, "type": "qemu", "effect": "reboot"}
-        try:
-            status = await anyio.to_thread.run_sync(_guest_status, proxmox, node, vmid, "qemu")
-            preview["name"] = status.get("name")
-            preview["status"] = status.get("status")
-        except Exception:
-            preview["name"] = None
-            preview["status"] = "unknown"
+        proxmox, preview = await guest_preview(node, vmid, "qemu", "reboot")
         await require_confirmation(
             ctx,
             tool="vm_reboot",
