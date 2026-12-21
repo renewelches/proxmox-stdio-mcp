@@ -1,13 +1,18 @@
 # Proxmox MCP Server
 
-An STDIO-based [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for the [Proxmox VE API](https://pve.proxmox.com/pve-docs/api-viewer/). Enables AI assistants like Claude to query and manage your Proxmox cluster through a standardized interface. Supports a subset of the Proxmox API focused on common operations; see [Available Tools](#available-tools) for full coverage.
+An STDIO-based [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for the [Proxmox VE API](https://pve.proxmox.com/pve-docs/api-viewer/). Enables AI assistants like Claude to query and manage your Proxmox cluster through a standardized interface — curated tools for daily work plus a generic, schema-driven layer that reaches the rest of the API.
 
 ## Features
 
-- **Node Management** — List nodes, view status, hardware, hosts, networks, and storage
-- **LXC Containers** — List, inspect, start/stop/reboot, and run package updates
-- **QEMU VMs** — List, inspect, start/stop/reboot, and run package updates via guest agent
-- **Cluster Overview** — Quick cluster health and quorum status
+- **Node Management** — List nodes, view status, hardware, hosts, networks, storage, services, disks, certificates, and subscription
+- **LXC Containers** — List, inspect, start/stop/shutdown/suspend/resume/reboot, and run package updates
+- **QEMU VMs** — List, inspect, start/stop/shutdown/suspend/resume/reboot, and run package updates via guest agent
+- **Guest Management** — Create, clone, configure, resize, move, snapshot, back up, restore, migrate, convert, and delete guests
+- **Cluster Infrastructure** — Storage, node network, firewall, HA, ACL, services, and node power
+- **Generic API Access** — Search, describe, and call any endpoint from the cluster's own API schema
+- **Confirmation for every destructive action** — Native elicitation dialog where the client supports it, otherwise a one-time confirm token
+- **Workflow prompts** — Seven built-in prompts for common operations (health check, safe guest update, snapshot before change, migrate, backup/restore test, capacity report, troubleshoot)
+- **Read-only mode** — `PROXMOX_MCP_READ_ONLY=true` refuses every mutating tool
 - **Task Tracking** — Monitor long-running operations (updates, reboots, etc.)
 - **Human-Readable Output** — Byte values (memory, disk) are automatically converted to GB/MB/KB
 
@@ -58,6 +63,12 @@ uv run proxmox-mcp
 | `PROXMOX_TOKEN_ID`     | Auth     | API token ID (e.g. `user@pam!my-token`)                               |
 | `PROXMOX_TOKEN_SECRET` | Auth     | API token secret                                                      |
 | `PROXMOX_VERIFY_SSL`   | No       | SSL verification: `true` or `false` (default: `true`)                 |
+| `PROXMOX_MCP_READ_ONLY` | No      | `true` refuses every mutating tool (default: unset, writes allowed)   |
+| `PROXMOX_APIDOC_PATH`  | No       | Local `apidoc.js` or JSON schema, used instead of fetching from the cluster |
+
+### Generic API Schema
+
+The generic API layer (`api_search`, `api_describe`, `api_get`, `api_call`) reads the cluster's own API schema. It is fetched once from `https://<host>:<port>/pve-docs/api-viewer/apidoc.js` and cached for 7 days under `$XDG_CACHE_HOME/proxmox-mcp/` (default `~/.cache/proxmox-mcp/`). The fetch is a plain unauthenticated GET — it never sends credentials. Set `PROXMOX_APIDOC_PATH` to a local `apidoc.js` or JSON schema to skip the fetch entirely, for example in offline environments.
 
 ### Authentication Priority
 
@@ -118,7 +129,7 @@ uv build
 1. Install it:
 
 ```bash
-uv tool install dist/proxmox_mcp-0.2.0-py3-none-any.whl
+uv tool install dist/proxmox_mcp-0.3.0-py3-none-any.whl
 ```
 
 1. Update your MCP config:
@@ -151,7 +162,7 @@ claude mcp add proxmox \
   -e PROXMOX_TOKEN_ID=user@pam!mcp-token \
   -e PROXMOX_TOKEN_SECRET=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
   -e PROXMOX_VERIFY_SSL=false \
-  -- uvx --from /path/to/dist/proxmox_mcp-0.2.0-py3-none-any.whl proxmox-mcp
+  -- uvx --from /path/to/dist/proxmox_mcp-0.3.0-py3-none-any.whl proxmox-mcp
 ```
 
 `uvx --from` installs the wheel into an isolated environment on first run and caches it — no virtual environment management needed.
@@ -159,7 +170,7 @@ claude mcp add proxmox \
 Alternatively, install the wheel as a persistent `uv` tool first:
 
 ```bash
-uv tool install /path/to/dist/proxmox_mcp-0.2.0-py3-none-any.whl
+uv tool install /path/to/dist/proxmox_mcp-0.3.0-py3-none-any.whl
 ```
 
 Then register it with Claude Code:
@@ -195,6 +206,41 @@ Releases also carry a GitHub build provenance attestation:
 gh attestation verify proxmox_mcp-*.whl --repo renewelches/proxmox-stdio-mcp
 ```
 
+## Confirmation of destructive actions
+
+Every destructive tool — and every `api_call` — runs behind a confirmation guard before anything changes:
+
+- **Clients that support MCP elicitation** show a native yes/no dialog for the action and its preview, and the action runs only if the user accepts.
+- **Other clients** get a `CONFIRMATION REQUIRED` preview and a one-time `confirm_token`. The token is bound to the exact tool and its arguments, is valid for 120 seconds and works once. The assistant must show the preview and pass the token only after the user explicitly agrees — never on the user's behalf.
+- Which tools are destructive is marked with `destructiveHint` in the tool annotations.
+
+The token flow relies on the assistant asking the user, so it is not a hard guarantee: an assistant that ignores the preview would still act. Elicitation — or the client's own per-tool approval prompts — gives the stronger guarantee. Keep Claude Code's tool permission prompts on for destructive tools.
+
+## Generic API access
+
+The curated tools cover daily work; everything else goes through the schema-driven generic layer, built from the cluster's own API schema. The workflow is:
+
+```text
+api_search "snapshot"  →  api_describe "/nodes/{node}/qemu/{vmid}/snapshot"  →  api_get / api_call
+```
+
+- `api_search` finds endpoints by path/description keywords.
+- `api_describe` shows the description, permission, parameters and return type for one endpoint.
+- `api_get` reads a GET endpoint (also registered as the `proxmox://api/{+path}` resource).
+- `api_call` performs a POST/PUT/DELETE — **every `api_call` is confirmed**, like any other destructive tool.
+
+Curated tools are preferred when they exist; the generic layer is for the long tail.
+
+Some endpoints are refused even with confirmation, because they return secrets or run arbitrary commands:
+
+- Ticket and proxy endpoints (`/access/ticket`, `/vncproxy`, `/termproxy`, `/spiceproxy`, `/vncwebsocket`, `/mtunnel`, `/mtunnelwebsocket`)
+- Agent exec and file access (`/agent/exec`, `/agent/exec-status`, `/agent/file-write`, `/agent/file-read`)
+- Node execute (`/nodes/{node}/execute`)
+- Password and TFA (`/access/password`, `/access/tfa`)
+- Token creation (`POST`/`PUT` on `/access/users/{userid}/token/{tokenid}` — it returns the secret)
+
+Secrets are redacted in all responses (tokens, CSRF tokens, passwords, private keys, and similar).
+
 ## Required Permissions
 
 ### Minimal Read-Only (Resources Only)
@@ -214,13 +260,48 @@ For listing and inspecting nodes, VMs, and containers:
 | -------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VM.PowerMgmt` | `/vms/{vmid}` | `lxc_start`, `lxc_stop`, `lxc_shutdown`, `lxc_suspend`, `lxc_resume`, `lxc_reboot`, `vm_start`, `vm_stop`, `vm_shutdown`, `vm_suspend`, `vm_resume`, `vm_reboot` |
 
+### Guest Management
+
+| Permission             | Path                | Used By                                                                                                                              |
+| ---------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `VM.Allocate`          | `/vms/{vmid}`       | `guest_create`, `guest_convert_to_template`, `guest_delete`                                                                           |
+| `VM.Clone`             | `/vms/{vmid}`       | `guest_clone` (plus `VM.Allocate` on `/vms/{newid}`)                                                                                  |
+| `VM.Config.*`          | `/vms/{vmid}`       | `guest_config_set` (any of Disk, CPU, Memory, Network, Options)                                                                       |
+| `VM.Config.Disk`       | `/vms/{vmid}`       | `guest_disk_resize`, `guest_disk_move`                                                                                                |
+| `VM.Snapshot`          | `/vms/{vmid}`       | `guest_snapshot_create`, `guest_snapshot_delete`                                                                                      |
+| `VM.Snapshot.Rollback` | `/vms/{vmid}`       | `guest_snapshot_rollback`                                                                                                            |
+| `VM.Backup`            | `/vms/{vmid}`       | `guest_backup`, `guest_restore` (plus `Datastore.AllocateSpace` on `/storage/{storage}` for backups)                                 |
+| `VM.Migrate`           | `/vms/{vmid}`       | `guest_migrate`                                                                                                                      |
+
+### Cluster Infrastructure
+
+| Permission            | Path                | Used By                                                                                                     |
+| --------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `Datastore.Allocate`  | `/storage`          | `storage_create`, `storage_delete`                                                                           |
+| `Datastore.Allocate`  | `/storage/{storage}`| `storage_update`                                                                                            |
+| `Sys.Modify`          | `/nodes/{node}`     | `node_network_create`, `node_network_update`, `node_network_delete`, `node_network_apply`, `node_network_revert`, `node_service_action` |
+| `Sys.Modify`          | `/` (cluster)       | `firewall_rule_create`, `firewall_rule_update`, `firewall_rule_delete` (guest scope: `VM.Config.Network` on `/vms/{vmid}`) |
+| `Sys.Console`         | `/`                 | `ha_resource_add`, `ha_resource_remove`                                                                      |
+| `Permissions.Modify`  | `/access`           | `acl_update`                                                                                                 |
+| `Sys.PowerMgmt`       | `/nodes/{node}`     | `node_power`                                                                                                 |
+| `SDN.Audit`           | `/sdn/zones/{zone}` | `get_sdn_zones`, `get_sdn_vnets`                                                                             |
+| `Pool.Audit`          | `/pool/{poolid}`    | `get_pools`                                                                                                  |
+| `Sys.Syslog`          | `/` and `/nodes/{node}` | `get_cluster_log`, `get_node_syslog`                                                                     |
+
+### Generic Access
+
+| Permission | Path | Used By |
+| ---------- | ---- | ------- |
+| per endpoint | per endpoint | `api_search`, `api_describe`, `api_get`, `api_call` — `api_describe` shows the exact permission string for each endpoint |
+
 ### Package Updates
 
 | Permission   | Path            | Used By                               |
 | ------------ | --------------- | ------------------------------------- |
 | `Sys.Modify` | `/nodes/{node}` | `node_apt_update`, `refresh_apt_index_all_nodes` |
 | `Sys.Audit`  | `/nodes/{node}` | `node_apt_list_upgrades`              |
-| `VM.Console` | `/vms/{vmid}`   | `lxc_exec_update`, `vm_exec_update`   |
+| `VM.Console` | `/vms/{vmid}`   | `lxc_exec_update`                     |
+| `VM.Monitor` | `/vms/{vmid}`   | `vm_exec_update`                      |
 
 ### Task Tracking
 
@@ -238,7 +319,9 @@ pveum user add mcp@pve
 pveum role add MCPReadOnly -privs "Sys.Audit,VM.Audit"
 
 # Create a role with full MCP permissions
-pveum role add MCPFull -privs "Sys.Audit,Sys.Modify,VM.Audit,VM.PowerMgmt,VM.Console"
+pveum role add MCPFull -privs "Sys.Audit,Sys.Syslog,Sys.Modify,Sys.PowerMgmt,Sys.Console,VM.Audit,VM.Allocate,VM.Clone,VM.Config.CDROM,VM.Config.CPU,VM.Config.Cloudinit,VM.Config.Disk,VM.Config.HWType,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.Snapshot,VM.Snapshot.Rollback,VM.Backup,VM.Migrate,VM.Console,VM.Monitor,Datastore.Audit,Datastore.Allocate,Datastore.AllocateSpace,SDN.Audit,Pool.Audit,Permissions.Modify"
+# pveum does not accept wildcards such as VM.Config.*; list each privilege.
+# On PVE 9, VM.Monitor is replaced by the VM.GuestAgent.* privileges (needed by vm_exec_update).
 
 # Assign the role (use MCPReadOnly or MCPFull)
 pveum aclmod / -user mcp@pve -role MCPFull
@@ -249,67 +332,161 @@ pveum user token add mcp@pve mcp-token --privsep 0
 
 ## Available Resources & Tools
 
-### Resources (Read-Only)
+### Reads (Resource URI + Tool Name)
 
 All read-only GET operations are exposed as [MCP resources](https://spec.modelcontextprotocol.io/specification/2025-03-26/server/resources/) with URI templates. This gives clients semantic clarity (safe reads vs. effectful actions), caching, and discoverability.
 
 Each one is **also registered as a tool** under its function name. Claude Desktop and Claude Code do not read resources on their own — resources have to be attached manually by the user, so a model-initiated read is impossible through the resource interface alone. The duplicate tool registration is what makes these reads usable in practice; the resource remains the canonical definition, and clients that do support resources will see both.
 
-| URI                                         | Tool name          | Description                                           |
-| ------------------------------------------- | ------------------ | ----------------------------------------------------- |
-| `proxmox://nodes`                           | `get_nodes`        | List all nodes in the cluster                         |
-| `proxmox://nodes/{node}/status`             | `get_node_status`  | Detailed status of a node (CPU, memory, load)         |
-| `proxmox://nodes/{node}/hosts`              | `get_node_hosts`   | Contents of `/etc/hosts` on a node                    |
-| `proxmox://nodes/{node}/hardware`           | `get_node_hardware`| Hardware info (PCI, USB devices)                      |
-| `proxmox://nodes/{node}/network`            | `get_node_networks`| Network interface configuration                       |
-| `proxmox://nodes/{node}/storage`            | `get_node_storage` | Storage pools and usage                               |
-| `proxmox://cluster/status`                  | `get_cluster_status`| Cluster health and quorum status                     |
-| `proxmox://nodes/{node}/lxc`                | `get_node_lxcs`    | LXC containers on a specific node                     |
-| `proxmox://lxc`                             | `get_all_lxcs`     | All LXC containers across all nodes (grouped by node) |
-| `proxmox://nodes/{node}/lxc/{vmid}/status`  | `get_lxc_status`   | Current status of an LXC container                    |
-| `proxmox://nodes/{node}/lxc/{vmid}/config`  | `get_lxc_config`   | Configuration of an LXC container                     |
-| `proxmox://nodes/{node}/qemu`               | `get_node_vms`     | QEMU VMs on a specific node                           |
-| `proxmox://qemu`                            | `get_all_vms`      | All VMs across all nodes (grouped by node)            |
-| `proxmox://nodes/{node}/qemu/{vmid}/status` | `get_vm_status`    | Current status of a VM                                |
-| `proxmox://nodes/{node}/qemu/{vmid}/config` | `get_vm_config`    | Configuration of a VM                                 |
+| URI | Tool name |
+| --- | --------- |
+| `proxmox://nodes` | `get_nodes` |
+| `proxmox://nodes/{node}/status` | `get_node_status` |
+| `proxmox://nodes/{node}/hosts` | `get_node_hosts` |
+| `proxmox://nodes/{node}/hardware` | `get_node_hardware` |
+| `proxmox://nodes/{node}/network` | `get_node_networks` |
+| `proxmox://nodes/{node}/storage` | `get_node_storage` |
+| `proxmox://nodes/{node}/services` | `get_node_services` |
+| `proxmox://nodes/{node}/syslog` | `get_node_syslog` |
+| `proxmox://nodes/{node}/disks` | `get_node_disks` |
+| `proxmox://nodes/{node}/certificates` | `get_node_certificates` |
+| `proxmox://nodes/{node}/subscription` | `get_node_subscription` |
+| `proxmox://cluster/status` | `get_cluster_status` |
+| `proxmox://cluster/nextid` | `get_next_vmid` |
+| `proxmox://cluster/backup` | `get_backup_jobs` |
+| `proxmox://cluster/resources` | `get_cluster_resources` |
+| `proxmox://cluster/log` | `get_cluster_log` |
+| `proxmox://cluster/ha/status` | `get_ha_status` |
+| `proxmox://cluster/ha/resources` | `get_ha_resources` |
+| `proxmox://cluster/firewall/aliases` | `get_firewall_aliases` |
+| `proxmox://cluster/firewall/ipsets` | `get_firewall_ipsets` |
+| `proxmox://cluster/sdn/zones` | `get_sdn_zones` |
+| `proxmox://cluster/sdn/vnets` | `get_sdn_vnets` |
+| `proxmox://cluster/ceph/status` | `get_ceph_status` |
+| `proxmox://pools` | `get_pools` |
+| `proxmox://access/users` | `get_users` |
+| `proxmox://access/groups` | `get_groups` |
+| `proxmox://access/roles` | `get_roles` |
+| `proxmox://access/acl` | `get_acl` |
+| `proxmox://nodes/{node}/lxc` | `get_node_lxcs` |
+| `proxmox://lxc` | `get_all_lxcs` |
+| `proxmox://nodes/{node}/lxc/{vmid}/status` | `get_lxc_status` |
+| `proxmox://nodes/{node}/lxc/{vmid}/config` | `get_lxc_config` |
+| `proxmox://nodes/{node}/qemu` | `get_node_vms` |
+| `proxmox://qemu` | `get_all_vms` |
+| `proxmox://nodes/{node}/qemu/{vmid}/status` | `get_vm_status` |
+| `proxmox://nodes/{node}/qemu/{vmid}/config` | `get_vm_config` |
+| `proxmox://nodes/{node}/{kind}/{vmid}/snapshots` | `get_guest_snapshots` |
+| `proxmox://nodes/{node}/{kind}/{vmid}/pending` | `get_guest_pending` |
+| `proxmox://nodes/{node}/{kind}/{vmid}/rrd/{timeframe}` | `get_guest_rrd` |
+| `proxmox://nodes/{node}/storage/{storage}/content` | `get_storage_content` |
+| `proxmox://firewall/{scope}/{target}/rules` | `get_firewall_rules` |
+| `proxmox://firewall/{scope}/{target}/options` | `get_firewall_options` |
+| `proxmox://api/{+path}` | `api_get` |
 
-### Lifecycle Management
+### Guest Lifecycle
 
-| Tool           | Description                           |
-| -------------- | ------------------------------------- |
-| `lxc_start`    | Start an LXC container                |
-| `lxc_stop`     | Hard stop an LXC container            |
-| `lxc_shutdown` | Graceful shutdown of an LXC container |
-| `lxc_suspend`  | Suspend (freeze) an LXC container     |
-| `lxc_resume`   | Resume a suspended LXC container      |
-| `lxc_reboot`   | Reboot an LXC container               |
-| `vm_start`     | Start a QEMU VM                       |
-| `vm_stop`      | Hard stop a QEMU VM                   |
-| `vm_shutdown`  | Graceful shutdown of a QEMU VM        |
-| `vm_suspend`   | Suspend a QEMU VM                     |
-| `vm_resume`    | Resume a suspended QEMU VM            |
-| `vm_reboot`    | Reboot a QEMU VM                      |
+| Tool | Description |
+| ---- | ----------- |
+| `lxc_start` | Start an LXC container |
+| `lxc_stop` (confirm) | Hard stop an LXC container |
+| `lxc_shutdown` (confirm) | Graceful shutdown of an LXC container |
+| `lxc_suspend` (confirm) | Suspend (freeze) an LXC container |
+| `lxc_resume` | Resume a suspended LXC container |
+| `lxc_reboot` (confirm) | Reboot an LXC container |
+| `vm_start` | Start a QEMU VM |
+| `vm_stop` (confirm) | Hard stop a QEMU VM |
+| `vm_shutdown` (confirm) | Graceful shutdown of a QEMU VM |
+| `vm_suspend` (confirm) | Suspend a QEMU VM |
+| `vm_resume` | Resume a suspended QEMU VM |
+| `vm_reboot` (confirm) | Reboot a QEMU VM |
+
+### Guest Management
+
+| Tool | Description |
+| ---- | ----------- |
+| `guest_create` | Create a QEMU VM or LXC container |
+| `guest_clone` | Clone a QEMU VM or LXC container |
+| `guest_config_set` (confirm) | Set configuration options (destructive changes require confirmation) |
+| `guest_disk_resize` (confirm) | Resize a guest disk/volume |
+| `guest_disk_move` (confirm) | Move a guest disk/volume to another storage |
+| `guest_snapshot_create` | Create a snapshot |
+| `guest_snapshot_rollback` (confirm) | Roll back to a snapshot (all changes since are lost) |
+| `guest_snapshot_delete` (confirm) | Delete a snapshot |
+| `guest_backup` (confirm) | Back up with vzdump (suspend/stop modes interrupt the guest) |
+| `guest_restore` (confirm) | Restore from a backup archive |
+| `guest_migrate` (confirm) | Migrate to another node |
+| `guest_convert_to_template` (confirm) | Convert to a template (irreversible) |
+| `guest_delete` (confirm) | Delete a guest and its disks |
+
+### Cluster Infrastructure
+
+| Tool | Description |
+| ---- | ----------- |
+| `storage_create` (confirm) | Create a storage entry |
+| `storage_update` (confirm) | Update a storage entry |
+| `storage_delete` (confirm) | Delete a storage entry (data on the target is not deleted) |
+| `node_network_create` (confirm) | Create a node network interface (staged) |
+| `node_network_update` (confirm) | Update a node network interface (staged) |
+| `node_network_delete` (confirm) | Delete a node network interface (staged) |
+| `node_network_apply` (confirm) | Apply staged network changes |
+| `node_network_revert` (confirm) | Revert staged network changes |
+| `firewall_rule_create` (confirm) | Create a firewall rule |
+| `firewall_rule_update` (confirm) | Update a firewall rule |
+| `firewall_rule_delete` (confirm) | Delete a firewall rule |
+| `ha_resource_add` (confirm) | Add a resource to the HA stack |
+| `ha_resource_remove` (confirm) | Remove a resource from the HA stack |
+| `acl_update` (confirm) | Update the ACL at a path |
+| `node_service_action` (confirm) | Start/stop/restart/reload a node service |
+| `node_power` (confirm) | Reboot or shut down a node |
 
 ### Package Updates
 
-| Tool                     | Description                                         |
-| ------------------------ | --------------------------------------------------- |
-| `node_apt_update`        | Run `apt-get update` on a node                      |
-| `node_apt_list_upgrades` | List available package upgrades on a node           |
+| Tool | Description |
+| ---- | ----------- |
+| `node_apt_update` | Run `apt-get update` on a node |
+| `node_apt_list_upgrades` | List available package upgrades on a node |
 | `refresh_apt_index_all_nodes` | Run `apt-get update` on all nodes (refreshes apt index only — does not upgrade) |
-| `lxc_exec_update`        | Run apt commands inside an LXC container            |
-| `vm_exec_update`         | Run apt commands inside a VM (requires guest agent) |
+| `lxc_exec_update` (confirm) | Run apt commands inside an LXC container |
+| `vm_exec_update` (confirm) | Run apt commands inside a VM (requires guest agent) |
 
-### Task Tracking
+### Tasks
 
-| Tool              | Description                            |
-| ----------------- | -------------------------------------- |
+| Tool | Description |
+| ---- | ----------- |
 | `get_task_status` | Check status of a running task by UPID |
-| `get_task_log`    | Get log output of a task               |
-| `list_node_tasks` | List recent tasks on a node            |
+| `get_task_log` | Get log output of a task |
+| `list_node_tasks` | List recent tasks on a node |
+
+### Generic API
+
+| Tool | Description |
+| ---- | ----------- |
+| `api_search` | Search the API schema for endpoints |
+| `api_describe` | Show one endpoint's description, permission, parameters, returns |
+| `api_get` | Read a GET endpoint (redacted) |
+| `api_call` (confirm) | Call a POST/PUT/DELETE endpoint (redacted, always confirmed) |
+
+## Workflow prompts
+
+Seven prompts are registered for common operations:
+
+| Prompt | Arguments | What it does |
+| ------ | --------- | ------------ |
+| `cluster_health_check` | — | Read-only health check of the whole cluster (quorum, nodes, HA, Ceph, storage, log, subscriptions) |
+| `safe_guest_update` | `node`, `vmid`, `kind` (default `qemu`) | Snapshot a guest, update its packages, verify, and offer rollback |
+| `snapshot_before_change` | `node`, `vmid`, `kind` (default `qemu`), `change` (default empty) | Create a snapshot, confirm it exists, then do the change |
+| `migrate_guest` | `node`, `vmid`, `target`, `kind` (default `qemu`) | Pre-check a migration target, migrate, track and verify |
+| `backup_and_restore_test` | `node`, `vmid`, `kind` (default `qemu`), `storage` (default `local`) | Back up in snapshot mode and restore to a fresh VMID as a test |
+| `capacity_report` | — | Read-only per-node capacity and overcommit report |
+| `troubleshoot_guest` | `node`, `vmid`, `kind` (default `qemu`) | Read-only diagnosis of a guest (status, config, RRD, tasks, syslog, firewall) |
 
 ## Security Notes
 
+- **Confirmation guard**: Destructive tools (and every `api_call`) run behind a confirmation guard — native elicitation where the client supports it, otherwise a one-time `confirm_token` bound to the exact tool and arguments.
+- **Read-only mode**: Set `PROXMOX_MCP_READ_ONLY=true` to refuse every mutating tool.
+- **Denylist**: Ticket/proxy endpoints, agent exec and file access, `/nodes/{node}/execute`, password and TFA, and token creation are refused even with confirmation.
+- **Redaction**: Secrets (tickets, CSRF tokens, passwords, private keys, token values) are redacted in all responses, including the access/user/group/role/ACL reads.
 - **Command Whitelist**: The `lxc_exec_update` and `vm_exec_update` tools only allow these commands:
   - `apt-get update`
   - `apt-get upgrade -y`
@@ -317,9 +494,8 @@ Each one is **also registered as a tool** under its function name. Claude Deskto
 
   All other commands are rejected.
 
-- **Destructive Operations**: Tools that stop, shutdown, or reboot VMs/containers include warnings in their descriptions. The MCP client (e.g. Claude) should confirm with the user before executing these.
-
-- **SSL Verification**: Enabled by default. Set `PROXMOX_VERIFY_SSL=false` only for self-signed certificates in trusted environments.
+- **Schema fetch never sends credentials**: The generic API schema is fetched from the cluster over an unauthenticated GET; `PROXMOX_APIDOC_PATH` lets you use a local file instead.
+- **SSL Verification**: Enabled by default (`PROXMOX_VERIFY_SSL=true`). Set `false` only for self-signed certificates in trusted environments.
 
 ## Error Handling
 
@@ -333,13 +509,13 @@ Other error types (401 auth failure, 404 not found, 500 server error) also retur
 
 ## Extending
 
-The server is designed to be extended with additional Proxmox API endpoints. To add new functionality:
+The server is designed to be extended with additional Proxmox API endpoints. The rules are in [AGENTS.md](AGENTS.md) — read it first:
 
-1. Create a new module in `proxmox_mcp/resources/` (for read-only `@mcp.resource()`) or `proxmox_mcp/tools/` (for mutations via `@mcp.tool()`)
-2. Implement a `register(mcp: MCPServer)` function
-3. Wrap each function with `@handle_proxmox_error('["perm", "/path", ["Required.Privilege"]]')`
-4. For read-only functions, stack `@mcp.tool()` above `@mcp.resource()` so Claude Desktop/Code can call it (see [Resources](#resources-read-only))
-5. Import and register it in `proxmox_mcp/server.py`
+1. Read-only GET operations go in `proxmox_mcp/resources/` with `@mcp.tool()` stacked above `@mcp.resource()` (dual registration is deliberate — Claude Desktop and Claude Code do not read resources on their own).
+2. Mutating operations go in `proxmox_mcp/tools/` with `@mcp.tool()` only.
+3. Every function is decorated with `@handle_proxmox_error('["perm", "/path", ["Required.Privilege"]]')`.
+4. Destructive tools carry `destructiveHint` annotations and the confirm guard (`require_confirmation`) — see `proxmox_mcp/confirm.py`.
+5. Import and register the module in `proxmox_mcp/server.py`.
 
 ## License
 
