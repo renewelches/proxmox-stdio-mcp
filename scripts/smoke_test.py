@@ -27,9 +27,11 @@ from proxmoxer.core import ResourceException
 
 import proxmox_mcp.guests as guests
 import proxmox_mcp.resources.guests as resources_guests
+import proxmox_mcp.resources.infra as resources_infra
 import proxmox_mcp.resources.nodes as nodes
 import proxmox_mcp.tools.api as api_module
 import proxmox_mcp.tools.guests as tools_guests
+import proxmox_mcp.tools.infra as tools_infra
 from proxmox_mcp.safety import redact
 from proxmox_mcp.schema import match_path
 from proxmox_mcp.server import mcp
@@ -116,6 +118,34 @@ def _fake_guest_proxmox():
 
     fake = MagicMock(name="proxmox")
     fake.nodes.side_effect = _node
+    return fake, counter
+
+
+def _fake_infra_proxmox():
+    """A fake ProxmoxAPI for the cluster infrastructure checks."""
+    counter = {"status_post": 0, "storage_post": 0}
+
+    def _node(_node_name):
+        node = MagicMock(name=f"node({_node_name})")
+
+        def _status_post(**kwargs):
+            counter["status_post"] += 1
+            return "UPID:fake"
+
+        node.status.post.side_effect = _status_post
+        node.qemu.get.return_value = [{"vmid": 100, "name": "web", "status": "running"}]
+        node.lxc.get.return_value = []
+        node.subscription.get.return_value = {"key": "pve2c-abc", "status": "active"}
+        node.network.get.return_value = {"changes": {"eth0": {"type": "bridge"}}}
+        return node
+
+    def _storage_post(**kwargs):
+        counter["storage_post"] += 1
+        return "UPID:fake"
+
+    fake = MagicMock(name="infra_proxmox")
+    fake.nodes.side_effect = _node
+    fake.storage.post.side_effect = _storage_post
     return fake, counter
 
 
@@ -451,10 +481,106 @@ async def _run() -> int:
             print(f"error: get_guest_rrd accepted a bogus timeframe: {text!r}", file=sys.stderr)
             return 1
 
+    # Cluster infrastructure checks (fake proxmox, no network).
+    infra_fake, infra_counter = _fake_infra_proxmox()
+    resources_infra.create_proxmox_client = lambda: infra_fake
+    tools_infra.create_proxmox_client = lambda: infra_fake
+    async with Client(mcp) as client:
+        # node_power without a token: CONFIRMATION REQUIRED, preview lists the
+        # running fake guest, and the fake status POST is not called.
+        result = await client.call_tool("node_power", {"node": "pve", "command": "shutdown"})
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(f"error: node_power did not require confirmation: {text!r}", file=sys.stderr)
+            return 1
+        if "web" not in text:
+            print(
+                f"error: node_power preview did not list the running guest: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if infra_counter["status_post"] != 0:
+            print(
+                f"error: node_power touched Proxmox before confirmation: "
+                f"{infra_counter['status_post']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # node_service_action(stop, pveproxy) is refused, no token issued.
+        result = await client.call_tool(
+            "node_service_action",
+            {"node": "pve", "service": "pveproxy", "action": "stop"},
+        )
+        text = await _text(result)
+        if not result.is_error or "would cut off API access" not in text:
+            print(
+                f"error: node_service_action stop of pveproxy was not refused: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if "CONFIRMATION REQUIRED" in text:
+            print("error: node_service_action issued a token for pveproxy stop", file=sys.stderr)
+            return 1
+
+        # firewall_rule_delete with scope "bogus" is refused.
+        result = await client.call_tool(
+            "firewall_rule_delete",
+            {"scope": "bogus", "target": "-", "pos": 0},
+        )
+        text = await _text(result)
+        if not (result.is_error and "Invalid firewall scope" in text):
+            print(
+                f"error: firewall_rule_delete accepted a bogus scope: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # firewall_rule_delete with target "pve:../x" is refused.
+        result = await client.call_tool(
+            "firewall_rule_delete",
+            {"scope": "qemu", "target": "pve:../x", "pos": 0},
+        )
+        text = await _text(result)
+        if not result.is_error:
+            print(
+                f"error: firewall_rule_delete accepted a path-traversal target: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # get_node_subscription redacts the key.
+        result = await client.call_tool("get_node_subscription", {"node": "pve"})
+        text = await _text(result)
+        if result.is_error:
+            print(f"error: get_node_subscription failed: {text!r}", file=sys.stderr)
+            return 1
+        if "<redacted>" not in text or "pve2c-abc" in text:
+            print(f"error: get_node_subscription did not redact the key: {text!r}", file=sys.stderr)
+            return 1
+
+        # storage_create: the preview text does not carry the password value.
+        result = await client.call_tool(
+            "storage_create",
+            {"storage": "local-lvm", "type": "lvmthin", "options": {"password": "x"}},
+        )
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(f"error: storage_create did not require confirmation: {text!r}", file=sys.stderr)
+            return 1
+        if '"password": "x"' in text:
+            print(f"error: storage_create preview carried the password: {text!r}", file=sys.stderr)
+            return 1
+        if "<redacted>" not in text:
+            print(f"error: storage_create preview missing redaction: {text!r}", file=sys.stderr)
+            return 1
+
     # Restore the previous patches for the later checks.
     guests.create_proxmox_client = lambda: fake
     resources_guests.create_proxmox_client = lambda: fake
     tools_guests.create_proxmox_client = lambda: fake
+    resources_infra.create_proxmox_client = lambda: fake
+    tools_infra.create_proxmox_client = lambda: fake
     api_module.create_proxmox_client = lambda: fake
 
     # API schema checks (no network).
