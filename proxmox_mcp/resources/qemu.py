@@ -5,6 +5,7 @@ import json
 from mcp.server.mcpserver import MCPServer
 
 from proxmox_mcp.auth import create_proxmox_client
+from proxmox_mcp.confirm import READ
 from proxmox_mcp.errors import handle_proxmox_error
 from proxmox_mcp.formatting import format_response
 
@@ -12,7 +13,7 @@ from proxmox_mcp.formatting import format_response
 def register(mcp: MCPServer) -> None:
     """Register all QEMU/VM resources with the MCP server."""
 
-    @mcp.tool()
+    @mcp.tool(title="List node VMs", annotations=READ)
     @mcp.resource("proxmox://nodes/{node}/qemu")
     @handle_proxmox_error('["perm", "/vms/{vmid}", ["VM.Audit"]]')
     def get_node_vms(node: str) -> str:
@@ -21,7 +22,7 @@ def register(mcp: MCPServer) -> None:
         vms = proxmox.nodes(node).qemu.get()
         return json.dumps(format_response(vms), indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="List all VMs", annotations=READ)
     @mcp.resource("proxmox://qemu")
     @handle_proxmox_error('["perm", "/", ["VM.Audit"]]')
     def get_all_vms() -> str:
@@ -35,7 +36,7 @@ def register(mcp: MCPServer) -> None:
             result[node_name] = format_response(vms)
         return json.dumps(result, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="Get VM status", annotations=READ)
     @mcp.resource("proxmox://nodes/{node}/qemu/{vmid}/status")
     @handle_proxmox_error('["perm", "/vms/{vmid}", ["VM.Audit"]]')
     def get_vm_status(node: str, vmid: str) -> str:
@@ -44,7 +45,7 @@ def register(mcp: MCPServer) -> None:
         status = proxmox.nodes(node).qemu(vmid).status.current.get()
         return json.dumps(format_response(status), indent=2)
 
-    @mcp.tool()
+    @mcp.tool(title="Get VM config", annotations=READ)
     @mcp.resource("proxmox://nodes/{node}/qemu/{vmid}/config")
     @handle_proxmox_error('["perm", "/vms/{vmid}", ["VM.Audit"]]')
     def get_vm_config(node: str, vmid: str) -> str:
