@@ -5,7 +5,7 @@ from importlib.metadata import version
 from mcp.server.mcpserver import MCPServer
 
 from proxmox_mcp.resources import cluster, lxc, nodes, qemu
-from proxmox_mcp.tools import lifecycle, tasks, updates
+from proxmox_mcp.tools import api, lifecycle, tasks, updates
 
 # Report the installed package version, so pyproject.toml stays the single source.
 mcp = MCPServer("Proxmox MCP Server", version=version("proxmox-mcp"))
@@ -18,6 +18,7 @@ cluster.register(mcp)
 lifecycle.register(mcp)
 updates.register(mcp)
 tasks.register(mcp)
+api.register(mcp)
 
 
 def main():
