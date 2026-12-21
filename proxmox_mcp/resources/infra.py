@@ -13,8 +13,8 @@ from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import READ
 from proxmox_mcp.errors import handle_proxmox_error
 from proxmox_mcp.formatting import format_response
-from proxmox_mcp.infra import _firewall_base, validate_path_piece
 from proxmox_mcp.safety import redact
+from proxmox_mcp.validation import _firewall_base, validate_path_piece
 
 _FW_AUDIT = '["perm", "<scope path>", ["Sys.Audit"]] (VM.Audit for guests)'
 

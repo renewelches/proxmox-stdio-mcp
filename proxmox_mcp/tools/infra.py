@@ -16,17 +16,17 @@ from proxmoxer.core import ResourceException
 from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import destructive, require_confirmation
 from proxmox_mcp.errors import ProxmoxError, handle_proxmox_error
-from proxmox_mcp.infra import (
+from proxmox_mcp.safety import redact
+from proxmox_mcp.validation import (
     CONFIG_KEY_RE as _CONFIG_KEY_RE,
 )
-from proxmox_mcp.infra import (
-    _coerce_bools,
+from proxmox_mcp.validation import (
     _firewall_base,
+    coerce_bools,
     validate_config_keys,
     validate_firewall_target,
     validate_path_piece,
 )
-from proxmox_mcp.safety import redact
 
 _BLOCKED_STOP_SERVICES = ("pveproxy", "pvedaemon", "pve-cluster", "corosync")
 _MAX_PREVIEW_CHARS = 4000
@@ -194,7 +194,7 @@ def register(mcp: MCPServer) -> None:
         collision = {"storage", "type"} & set(options)
         if collision:
             raise ProxmoxError(f"options must not contain reserved key(s) {sorted(collision)!r}")
-        params = _coerce_bools(dict(options))
+        params = coerce_bools(dict(options))
         preview = {
             "storage": storage,
             "type": type,
@@ -237,7 +237,7 @@ def register(mcp: MCPServer) -> None:
         """
         validate_path_piece(storage, "storage")
         validate_config_keys(options, "options")
-        params = _coerce_bools(dict(options))
+        params = coerce_bools(dict(options))
         delete_list = _join_delete(delete, "options")
         if delete_list:
             params["delete"] = delete_list
@@ -329,7 +329,7 @@ def register(mcp: MCPServer) -> None:
         collision = {"iface", "type"} & set(options)
         if collision:
             raise ProxmoxError(f"options must not contain reserved key(s) {sorted(collision)!r}")
-        params = _coerce_bools(dict(options))
+        params = coerce_bools(dict(options))
         params["iface"] = iface
         params["type"] = type
         preview = {
@@ -381,7 +381,7 @@ def register(mcp: MCPServer) -> None:
         validate_path_piece(iface, "iface")
         type = _validate_type(type)
         validate_config_keys(options, "options")
-        params = _coerce_bools(dict(options))
+        params = coerce_bools(dict(options))
         params["type"] = type
         delete_list = _join_delete(delete, "options")
         if delete_list:
@@ -551,7 +551,7 @@ def register(mcp: MCPServer) -> None:
         """
         validate_firewall_target(scope, target)
         validate_config_keys(rule, "rule")
-        params = _coerce_bools(dict(rule))
+        params = coerce_bools(dict(rule))
         preview = {"scope": scope, "target": target, "rule": redact(params)}
         await require_confirmation(
             ctx,
@@ -600,7 +600,7 @@ def register(mcp: MCPServer) -> None:
         validate_config_keys(rule, "rule")
         if not isinstance(pos, int) or isinstance(pos, bool) or pos < 0:
             raise ProxmoxError(f"Invalid pos {pos!r}: expected a non-negative integer")
-        params = _coerce_bools(dict(rule))
+        params = coerce_bools(dict(rule))
         delete_list = _join_delete(delete, "rule")
         if delete_list:
             params["delete"] = delete_list
@@ -706,7 +706,7 @@ def register(mcp: MCPServer) -> None:
         collision = {"sid"} & set(options)
         if collision:
             raise ProxmoxError(f"options must not contain reserved key(s) {sorted(collision)!r}")
-        params = _coerce_bools(dict(options))
+        params = coerce_bools(dict(options))
         preview = {"sid": sid, "options": redact(params)}
         await require_confirmation(
             ctx,

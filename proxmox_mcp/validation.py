@@ -1,4 +1,4 @@
-"""Shared helpers for cluster infrastructure resources and tools."""
+"""Shared validation helpers for resources and tools."""
 
 import re
 
@@ -92,12 +92,11 @@ def _firewall_base(proxmox, scope: str, target: str):
     return proxmox.nodes(node).lxc(vmid).firewall
 
 
-def _coerce_bools(params: dict) -> dict:
+def as_int(value: bool) -> int:
+    """Convert a boolean parameter value to 0/1, as Proxmox expects."""
+    return 1 if value else 0
+
+
+def coerce_bools(params: dict) -> dict:
     """Convert boolean parameter values to 0/1, as Proxmox expects."""
-    out = {}
-    for k, v in params.items():
-        if isinstance(v, bool):
-            out[k] = 1 if v else 0
-        else:
-            out[k] = v
-    return out
+    return {k: (as_int(v) if isinstance(v, bool) else v) for k, v in params.items()}

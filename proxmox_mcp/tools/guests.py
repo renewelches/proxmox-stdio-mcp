@@ -13,6 +13,7 @@ from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import destructive, ensure_writable, mutating, require_confirmation
 from proxmox_mcp.errors import ProxmoxError, handle_proxmox_error
 from proxmox_mcp.guests import guest_api, guest_preview, task_json
+from proxmox_mcp.validation import as_int, coerce_bools
 
 _DESTRUCTIVE_KEY_RE = re.compile(
     r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused|net|mp|rootfs|hostpci|usb)\d*$",
@@ -41,15 +42,6 @@ def _validate_kind(kind: str) -> str:
     if kind not in ("qemu", "lxc"):
         raise ProxmoxError(f"Invalid guest kind {kind!r}: expected 'qemu' or 'lxc'")
     return kind
-
-
-def _as_int(value: bool) -> int:
-    return 1 if value else 0
-
-
-def _coerce_bools(params: dict) -> dict:
-    """Convert boolean parameter values to 0/1, as Proxmox expects."""
-    return {k: (_as_int(v) if isinstance(v, bool) else v) for k, v in params.items()}
 
 
 def _is_destructive_config(changes: dict, delete: list[str] | None) -> bool:
@@ -100,7 +92,7 @@ def register(mcp: MCPServer) -> None:
         proxmox = create_proxmox_client()
         if vmid is None:
             vmid = proxmox.cluster.nextid.get()
-        params = _coerce_bools(dict(options))
+        params = coerce_bools(dict(options))
         params["vmid"] = vmid
         target = proxmox.nodes(node).qemu if kind == "qemu" else proxmox.nodes(node).lxc
         upid = target.post(**params)
@@ -139,7 +131,7 @@ def register(mcp: MCPServer) -> None:
         proxmox = create_proxmox_client()
         if newid is None:
             newid = proxmox.cluster.nextid.get()
-        params: dict[str, Any] = {"newid": newid, "full": _as_int(full)}
+        params: dict[str, Any] = {"newid": newid, "full": as_int(full)}
         if target is not None:
             params["target"] = target
         if storage is not None:
@@ -196,7 +188,7 @@ def register(mcp: MCPServer) -> None:
         else:
             ensure_writable()
             proxmox = await anyio.to_thread.run_sync(create_proxmox_client)
-        params = _coerce_bools(dict(changes))
+        params = coerce_bools(dict(changes))
         if delete:
             params["delete"] = ",".join(delete)
         await anyio.to_thread.run_sync(
@@ -311,10 +303,10 @@ def register(mcp: MCPServer) -> None:
             target = guest_api(proxmox, node, kind, vmid)
             if kind == "qemu":
                 return target.move_disk.post(
-                    disk=disk, storage=storage, delete=_as_int(delete_source)
+                    disk=disk, storage=storage, delete=as_int(delete_source)
                 )
             return target.move_volume.post(
-                volume=disk, storage=storage, delete=_as_int(delete_source)
+                volume=disk, storage=storage, delete=as_int(delete_source)
             )
 
         upid = await anyio.to_thread.run_sync(_run)
@@ -404,7 +396,7 @@ def register(mcp: MCPServer) -> None:
             lambda: (
                 guest_api(proxmox, node, kind, vmid)
                 .snapshot(snapname)
-                .rollback.post(start=_as_int(start))
+                .rollback.post(start=as_int(start))
             )
         )
         return task_json(upid, "rollback", kind, vmid, node, snapname=snapname)
@@ -571,8 +563,8 @@ def register(mcp: MCPServer) -> None:
         )
         params: dict[str, Any] = {
             "vmid": vmid,
-            "force": _as_int(force),
-            "unique": _as_int(unique),
+            "force": as_int(force),
+            "unique": as_int(unique),
         }
         if storage is not None:
             params["storage"] = storage
@@ -635,8 +627,8 @@ def register(mcp: MCPServer) -> None:
         def _run():
             target_res = guest_api(proxmox, node, kind, vmid)
             if kind == "qemu":
-                return target_res.migrate.post(target=target, online=_as_int(online))
-            return target_res.migrate.post(target=target, restart=_as_int(online))
+                return target_res.migrate.post(target=target, online=as_int(online))
+            return target_res.migrate.post(target=target, restart=as_int(online))
 
         upid = await anyio.to_thread.run_sync(_run)
         return task_json(upid, "migrate", kind, vmid, node, target=target)
@@ -737,8 +729,8 @@ def register(mcp: MCPServer) -> None:
         )
         upid = await anyio.to_thread.run_sync(
             lambda: guest_api(proxmox, node, kind, vmid).delete(
-                purge=_as_int(purge),
-                **{"destroy-unreferenced-disks": _as_int(destroy_unreferenced_disks)},
+                purge=as_int(purge),
+                **{"destroy-unreferenced-disks": as_int(destroy_unreferenced_disks)},
             )
         )
         return task_json(upid, "delete", kind, vmid, node)
