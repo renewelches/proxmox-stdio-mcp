@@ -22,7 +22,7 @@ class ProxmoxError(ToolError, ResourceError):
     """
 
 
-def _format_permission_error(
+def format_permission_error(
     status_code: int,
     content: str,
     required_permission: str,
@@ -49,7 +49,7 @@ def _format_permission_error(
 def _to_proxmox_error(exc: Exception, required_permission: str) -> ProxmoxError:
     """Map a proxmoxer/requests exception to a ProxmoxError message."""
     if isinstance(exc, ResourceException):
-        msg = _format_permission_error(exc.status_code, exc.content, required_permission)
+        msg = format_permission_error(exc.status_code, exc.content, required_permission)
         logger.error(msg)
         return ProxmoxError(msg)
     if isinstance(exc, ValueError):

@@ -24,7 +24,7 @@ CACHE_DIR_NAME = "proxmox-mcp"
 CACHE_MAX_AGE_SECONDS = 7 * 24 * 3600
 
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.:@!=+\-]+$")
-_PLACEHOLDER_RE = re.compile(r"^\{([^{}]+)\}$")
+PLACEHOLDER_RE = re.compile(r"^\{([^{}]+)\}$")
 
 _MEMORY_CACHE: list[dict] | None = None
 
@@ -190,7 +190,7 @@ def _template_paths() -> list[str]:
 def _placeholder_names(template: str) -> list[str]:
     names = []
     for seg in template.split("/"):
-        match = _PLACEHOLDER_RE.match(seg)
+        match = PLACEHOLDER_RE.match(seg)
         if match:
             names.append(match.group(1))
     return names
@@ -209,7 +209,7 @@ def match_path(concrete: str) -> tuple[str, dict[str, str]]:
         literals = 0
         ok = True
         for t_seg, c_seg in zip(template_segments, concrete_segments, strict=False):
-            match = _PLACEHOLDER_RE.match(t_seg)
+            match = PLACEHOLDER_RE.match(t_seg)
             if match:
                 params[match.group(1)] = c_seg
             elif t_seg == c_seg:
@@ -273,7 +273,7 @@ def normalise_path(path: str, *, allow_placeholders: bool = False) -> str:
     if any(seg in (".", "..") for seg in segments):
         raise ProxmoxError(f"Path must not contain '.' or '..' segments: {path!r}")
     for seg in segments:
-        if allow_placeholders and _PLACEHOLDER_RE.match(seg):
+        if allow_placeholders and PLACEHOLDER_RE.match(seg):
             continue
         if not _SEGMENT_RE.match(seg):
             raise ProxmoxError(f"Path segment {seg!r} contains forbidden characters")
@@ -358,15 +358,21 @@ def validate_params(endpoint: Endpoint, params: dict[str, Any] | None) -> dict[s
 
 
 def concretise(template: str, params: dict[str, str]) -> str:
-    """Replace path placeholders in a template with concrete values."""
+    """Replace path placeholders in a template with concrete values.
+
+    Every value must match _SEGMENT_RE and must not be "." or "..".
+    """
     out = []
     for seg in template.split("/"):
-        match = _PLACEHOLDER_RE.match(seg)
+        match = PLACEHOLDER_RE.match(seg)
         if match:
             name = match.group(1)
             if name not in params:
                 raise ProxmoxError(f"Missing path parameter {name!r} for {template!r}")
-            out.append(str(params[name]))
+            value = str(params[name])
+            if value in (".", "..") or not _SEGMENT_RE.match(value):
+                raise ProxmoxError(f"Invalid path parameter {name!r} for {template!r}: {value!r}")
+            out.append(value)
         else:
             out.append(seg)
     return "/".join(out)

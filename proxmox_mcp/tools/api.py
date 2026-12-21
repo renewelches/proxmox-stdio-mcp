@@ -14,11 +14,11 @@ from proxmoxer.core import ResourceException
 
 from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import READ, destructive, require_confirmation
-from proxmox_mcp.errors import ProxmoxError, _format_permission_error, handle_proxmox_error
+from proxmox_mcp.errors import ProxmoxError, format_permission_error, handle_proxmox_error
 from proxmox_mcp.formatting import format_response
 from proxmox_mcp.safety import check_allowed, is_allowed, redact
 from proxmox_mcp.schema import (
-    _PLACEHOLDER_RE,
+    PLACEHOLDER_RE,
     concretise,
     get_endpoint,
     iter_endpoints,
@@ -60,7 +60,7 @@ def _resolve(
         template = normalise_path(stripped, allow_placeholders=True)
         path_params: dict[str, str] = {}
         for seg in template.split("/"):
-            match = _PLACEHOLDER_RE.match(seg)
+            match = PLACEHOLDER_RE.match(seg)
             if match:
                 name = match.group(1)
                 if name not in rest:
@@ -71,6 +71,30 @@ def _resolve(
         return template, path_params, rest
     template, path_params = match_path(stripped)
     return template, path_params, rest
+
+
+def _resolve_and_validate(
+    path: str, params: dict[str, Any] | None, method: str
+) -> tuple[str, str, Any, dict[str, Any]]:
+    """Resolve, concretise, re-match and denylist-check a path.
+
+    Returns (template, concrete, endpoint, cleaned_params).
+
+    The path is concretised and re-matched against the schema: the concrete
+    path must resolve to exactly the requested template, and the template must
+    pass the denylist.
+    """
+    template, path_params, rest = _resolve(path, params)
+    concrete = concretise(template, path_params)
+    matched_template, _ = match_path(concrete)
+    if matched_template != template:
+        raise ProxmoxError(
+            f"Path {concrete!r} does not resolve to the requested template {template!r}"
+        )
+    check_allowed(matched_template, method)
+    endpoint = get_endpoint(matched_template, method)
+    cleaned = validate_params(endpoint, rest)
+    return template, concrete, endpoint, cleaned
 
 
 def register(mcp: MCPServer) -> None:
@@ -159,11 +183,9 @@ def register(mcp: MCPServer) -> None:
         )
 
     async def _api_get_impl(path: str, params: dict[str, Any] | None) -> str:
-        template, path_params, rest = _resolve(path, params)
-        check_allowed(template, "GET")
-        endpoint = get_endpoint(template, "GET")
-        cleaned = validate_params(endpoint, rest)
-        concrete = concretise(template, path_params)
+        _, concrete, endpoint, cleaned = await anyio.to_thread.run_sync(
+            lambda: _resolve_and_validate(path, params, "GET")
+        )
 
         def _run():
             proxmox = create_proxmox_client()
@@ -171,7 +193,7 @@ def register(mcp: MCPServer) -> None:
                 result = proxmox.get(concrete.lstrip("/"), **cleaned)
             except ResourceException as exc:
                 raise ProxmoxError(
-                    _format_permission_error(exc.status_code, exc.content, endpoint.permission)
+                    format_permission_error(exc.status_code, exc.content, endpoint.permission)
                 ) from exc
             return result
 
@@ -223,11 +245,9 @@ def register(mcp: MCPServer) -> None:
         Returns the redacted result as JSON.
         """
         method_u = method.upper()
-        template, path_params, rest = _resolve(path, params)
-        check_allowed(template, method_u)
-        endpoint = get_endpoint(template, method_u)
-        cleaned = validate_params(endpoint, rest)
-        concrete = concretise(template, path_params)
+        _, concrete, endpoint, cleaned = await anyio.to_thread.run_sync(
+            lambda: _resolve_and_validate(path, params, method_u)
+        )
 
         await require_confirmation(
             ctx,
@@ -250,7 +270,7 @@ def register(mcp: MCPServer) -> None:
                 return getattr(proxmox, method_u.lower())(concrete.lstrip("/"), **cleaned)
             except ResourceException as exc:
                 raise ProxmoxError(
-                    _format_permission_error(exc.status_code, exc.content, endpoint.permission)
+                    format_permission_error(exc.status_code, exc.content, endpoint.permission)
                 ) from exc
 
         result = await anyio.to_thread.run_sync(_run)

@@ -230,6 +230,10 @@ async def _run() -> int:
         if redacted["ticket"] != "<redacted>" or redacted["data"][0]["value"] != "<redacted>":
             print(f"error: redact failed: {redacted!r}", file=sys.stderr)
             return 1
+        redacted = redact({"cipassword": "x", "secret": {"a": 1}})  # noqa: S105 - fake smoke data
+        if redacted["cipassword"] != "<redacted>" or redacted["secret"] != "<redacted>":  # noqa: S105 - fake smoke data
+            print(f"error: redact failed for cipassword/secret: {redacted!r}", file=sys.stderr)
+            return 1
 
         async with Client(mcp) as client:
             # api_search finds the status endpoint; denylisted paths never appear.
@@ -279,6 +283,32 @@ async def _run() -> int:
             text = await _text(result)
             if not (result.is_error and "Invalid value" in text):
                 print(f"error: enum violation not rejected: {text!r}", file=sys.stderr)
+                return 1
+
+            # Path-placeholder injection and ".." refused, zero calls on the fake.
+            post_before = fake.post.call_count
+            result = await client.call_tool(
+                "api_call",
+                {
+                    "method": "POST",
+                    "path": "/nodes/{node}/status",
+                    "params": {"node": "pve/qemu/100/agent/exec"},
+                },
+            )
+            text = await _text(result)
+            if not result.is_error:
+                print(f"error: path-placeholder injection not refused: {text!r}", file=sys.stderr)
+                return 1
+            result = await client.call_tool(
+                "api_call",
+                {"method": "POST", "path": "/nodes/{node}/status", "params": {"node": ".."}},
+            )
+            text = await _text(result)
+            if not result.is_error:
+                print(f"error: path-placeholder '..' not refused: {text!r}", file=sys.stderr)
+                return 1
+            if fake.post.call_count != post_before:
+                print("error: refused path-placeholder call touched Proxmox", file=sys.stderr)
                 return 1
 
             # DELETE without a token: refused, delete never called.
@@ -348,7 +378,19 @@ async def _run() -> int:
     return 0
 
 
+def _isolate_env() -> None:
+    """Strip every PROXMOX_ env var, then point at a local unreachable host."""
+    for key in list(os.environ):
+        if key.startswith("PROXMOX_"):
+            del os.environ[key]
+    os.environ["PROXMOX_HOST"] = "127.0.0.1"
+    os.environ["PROXMOX_PORT"] = "9"
+    os.environ["PROXMOX_TOKEN_ID"] = "smoke@pve!smoke"  # noqa: S105 - fake smoke token
+    os.environ["PROXMOX_TOKEN_SECRET"] = "not-a-secret"  # noqa: S105 - fake smoke token
+
+
 async def main() -> int:
+    _isolate_env()
     return await _run()
 
 

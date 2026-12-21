@@ -49,9 +49,9 @@ def check_allowed(template: str, method: str) -> None:
         )
 
 
-_REDACTED_KEYS = {
+_FIXED_SECRET_KEYS = {
     "ticket",
-    "CSRFPreventionToken",
+    "csrfpreventiontoken",
     "password",
     "secret",
     "private-key",
@@ -60,29 +60,40 @@ _REDACTED_KEYS = {
 }
 
 
+def _is_secret_key(key: Any) -> bool:
+    """Return True if a dict key is a secret (case-insensitive)."""
+    if not isinstance(key, str):
+        return False
+    k = key.lower()
+    if k in _FIXED_SECRET_KEYS:
+        return True
+    return k.endswith("password") or k.endswith("secret")
+
+
 def redact(obj: Any) -> Any:
     """Recursively replace secret values with '<redacted>'.
 
-    Applies to dict keys: ticket, CSRFPreventionToken, password, secret,
-    private-key/privkey/private_key, 'value' when the same dict has tokenid
-    or full-tokenid, and 'key' when the same dict has type == "wireguard".
+    Applies to dict keys (case-insensitive): ticket, CSRFPreventionToken,
+    password, secret, private-key/privkey/private_key and any key ending
+    with "password" or "secret"; 'value' when the same dict has tokenid or
+    full-tokenid; 'key' when the same dict has type == "wireguard". A secret
+    key is redacted even when its value is a dict or list.
     """
     if isinstance(obj, dict):
+        keys_lower = {str(k).lower() for k in obj}
         result = {}
         for key, value in obj.items():
-            if isinstance(value, (dict, list)):
-                result[key] = redact(value)
-                continue
-            if key in _REDACTED_KEYS:
+            key_lower = str(key).lower()
+            if _is_secret_key(key):
                 result[key] = "<redacted>"
                 continue
-            if key == "value" and ("tokenid" in obj or "full-tokenid" in obj):
+            if key_lower == "value" and ("tokenid" in keys_lower or "full-tokenid" in keys_lower):
                 result[key] = "<redacted>"
                 continue
-            if key == "key" and obj.get("type") == "wireguard":
+            if key_lower == "key" and str(obj.get("type")).lower() == "wireguard":
                 result[key] = "<redacted>"
                 continue
-            result[key] = value
+            result[key] = redact(value)
         return result
     if isinstance(obj, list):
         return [redact(item) for item in obj]
