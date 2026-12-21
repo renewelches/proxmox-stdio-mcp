@@ -5,6 +5,7 @@ from importlib.metadata import version
 from mcp.server.mcpserver import MCPServer
 
 from proxmox_mcp.resources import cluster, guests, lxc, nodes, qemu
+from proxmox_mcp.resources import infra as infra_resources
 from proxmox_mcp.tools import api, lifecycle, tasks, updates
 from proxmox_mcp.tools import guests as guest_tools
 
@@ -17,6 +18,7 @@ lxc.register(mcp)
 qemu.register(mcp)
 cluster.register(mcp)
 guests.register(mcp)
+infra_resources.register(mcp)
 lifecycle.register(mcp)
 guest_tools.register(mcp)
 updates.register(mcp)
