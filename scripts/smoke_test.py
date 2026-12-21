@@ -26,8 +26,10 @@ from mcp.types import TextContent
 from proxmoxer.core import ResourceException
 
 import proxmox_mcp.guests as guests
+import proxmox_mcp.resources.guests as resources_guests
 import proxmox_mcp.resources.nodes as nodes
 import proxmox_mcp.tools.api as api_module
+import proxmox_mcp.tools.guests as tools_guests
 from proxmox_mcp.safety import redact
 from proxmox_mcp.schema import match_path
 from proxmox_mcp.server import mcp
@@ -66,6 +68,54 @@ def _fake_proxmox():
     fake.get.return_value = {"data": "ok"}
     fake.delete.return_value = "UPID:fake"
     fake.post.return_value = "UPID:fake"
+    return fake, counter
+
+
+def _fake_guest_proxmox():
+    """A fake ProxmoxAPI for the guest-management checks."""
+    counter = {"config_put": 0, "snapshot_delete": 0, "delete": 0, "post": 0}
+
+    def _node(_node_name):
+        node = MagicMock(name=f"node({_node_name})")
+
+        def _post(**kwargs):
+            counter["post"] += 1
+            return "UPID:fake"
+
+        node.qemu.post.side_effect = _post
+        node.lxc.post.side_effect = _post
+
+        def _vmid(vmid):
+            vm = MagicMock(name=f"qemu({vmid})")
+            vm.status.current.get.return_value = {"name": "t", "status": "running"}
+
+            def _config_put(**kwargs):
+                counter["config_put"] += 1
+                return "UPID:fake"
+
+            vm.config.put.side_effect = _config_put
+
+            snap = MagicMock(name="snapshot")
+
+            def _snap_delete(**kwargs):
+                counter["snapshot_delete"] += 1
+                return "UPID:fake"
+
+            snap.delete.side_effect = _snap_delete
+            vm.snapshot.side_effect = lambda _snapname: snap
+
+            def _delete(**kwargs):
+                counter["delete"] += 1
+                return "UPID:fake"
+
+            vm.delete.side_effect = _delete
+            return vm
+
+        node.qemu.side_effect = _vmid
+        return node
+
+    fake = MagicMock(name="proxmox")
+    fake.nodes.side_effect = _node
     return fake, counter
 
 
@@ -211,6 +261,201 @@ async def _run() -> int:
         if counter["stops"] != 2:
             print("error: accepted elicitation did not run the stop", file=sys.stderr)
             return 1
+
+    # Guest management checks (fake proxmox, no network).
+    guest_fake, guest_counter = _fake_guest_proxmox()
+    guests.create_proxmox_client = lambda: guest_fake
+    resources_guests.create_proxmox_client = lambda: guest_fake
+    tools_guests.create_proxmox_client = lambda: guest_fake
+    async with Client(mcp) as client:
+        # guest_config_set: memory change needs no confirmation, PUT called once.
+        result = await client.call_tool(
+            "guest_config_set",
+            {"kind": "qemu", "node": "pve", "vmid": 100, "changes": {"memory": 4096}},
+        )
+        text = await _text(result)
+        if result.is_error:
+            print(f"error: guest_config_set failed: {text!r}", file=sys.stderr)
+            return 1
+        if guest_counter["config_put"] != 1:
+            print(
+                f"error: guest_config_set PUT not called once: {guest_counter['config_put']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_config_set: net change requires confirmation, PUT not called.
+        result = await client.call_tool(
+            "guest_config_set",
+            {
+                "kind": "qemu",
+                "node": "pve",
+                "vmid": 100,
+                "changes": {"net0": "virtio=AA:BB:CC:DD:EE:FF"},
+            },
+        )
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(
+                f"error: guest_config_set net change did not require confirmation: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if guest_counter["config_put"] != 1:
+            print(
+                f"error: guest_config_set net change touched Proxmox: "
+                f"{guest_counter['config_put']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_config_set: explicit delete requires confirmation, PUT not called.
+        result = await client.call_tool(
+            "guest_config_set",
+            {
+                "kind": "qemu",
+                "node": "pve",
+                "vmid": 100,
+                "changes": {"memory": 4096},
+                "delete": ["scsi1"],
+            },
+        )
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(
+                f"error: guest_config_set delete did not require confirmation: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if guest_counter["config_put"] != 1:
+            print(
+                f"error: guest_config_set delete touched Proxmox: {guest_counter['config_put']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_config_set: changes-key delete requires confirmation, PUT not called.
+        result = await client.call_tool(
+            "guest_config_set",
+            {
+                "kind": "qemu",
+                "node": "pve",
+                "vmid": 100,
+                "changes": {"delete": "scsi1"},
+            },
+        )
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(
+                f"error: guest_config_set changes-key delete did not require confirmation: "
+                f"{text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if guest_counter["config_put"] != 1:
+            print(
+                f"error: guest_config_set changes-key delete touched Proxmox: "
+                f"{guest_counter['config_put']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_create with a restore-style option is rejected, zero POST calls.
+        post_before = guest_counter["post"]
+        result = await client.call_tool(
+            "guest_create",
+            {"kind": "qemu", "node": "pve", "vmid": 100, "options": {"force": 1}},
+        )
+        text = await _text(result)
+        if not (result.is_error and "guest_restore" in text):
+            print(f"error: guest_create with force was not rejected: {text!r}", file=sys.stderr)
+            return 1
+        if guest_counter["post"] != post_before:
+            print(
+                f"error: guest_create force rejection touched Proxmox: {guest_counter['post']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_snapshot_delete: token flow (preview, zero calls; then the token, one call).
+        result = await client.call_tool(
+            "guest_snapshot_delete",
+            {"kind": "qemu", "node": "pve", "vmid": 100, "snapname": "snap1"},
+        )
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(
+                f"error: guest_snapshot_delete did not require confirmation: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if guest_counter["snapshot_delete"] != 0:
+            print(
+                f"error: guest_snapshot_delete touched Proxmox before "
+                f"confirmation: {guest_counter['snapshot_delete']}",
+                file=sys.stderr,
+            )
+            return 1
+        match = re.search(r"confirm_token='([^']+)'", text)
+        if not match:
+            print(f"error: no confirm token in message: {text!r}", file=sys.stderr)
+            return 1
+        token = match.group(1)
+        result = await client.call_tool(
+            "guest_snapshot_delete",
+            {
+                "kind": "qemu",
+                "node": "pve",
+                "vmid": 100,
+                "snapname": "snap1",
+                "confirm_token": token,
+            },
+        )
+        text = await _text(result)
+        if result.is_error:
+            print(f"error: confirmed guest_snapshot_delete failed: {text!r}", file=sys.stderr)
+            return 1
+        if guest_counter["snapshot_delete"] != 1:
+            print(
+                f"error: confirmed guest_snapshot_delete did not run: "
+                f"{guest_counter['snapshot_delete']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_delete on a running guest: error, no confirmation token issued.
+        result = await client.call_tool(
+            "guest_delete",
+            {"kind": "qemu", "node": "pve", "vmid": 100},
+        )
+        text = await _text(result)
+        if not result.is_error or "stop it first" not in text:
+            print(
+                f"error: guest_delete on a running guest was not refused: {text!r}", file=sys.stderr
+            )
+            return 1
+        if "CONFIRMATION REQUIRED" in text:
+            print(
+                "error: guest_delete issued a confirmation token for a running guest",
+                file=sys.stderr,
+            )
+            return 1
+
+        # get_guest_rrd with a bogus timeframe: error.
+        result = await client.call_tool(
+            "get_guest_rrd",
+            {"node": "pve", "kind": "qemu", "vmid": 100, "timeframe": "bogus"},
+        )
+        text = await _text(result)
+        if not (result.is_error and "Invalid timeframe" in text):
+            print(f"error: get_guest_rrd accepted a bogus timeframe: {text!r}", file=sys.stderr)
+            return 1
+
+    # Restore the previous patches for the later checks.
+    guests.create_proxmox_client = lambda: fake
+    resources_guests.create_proxmox_client = lambda: fake
+    tools_guests.create_proxmox_client = lambda: fake
+    api_module.create_proxmox_client = lambda: fake
 
     # API schema checks (no network).
     os.environ["PROXMOX_APIDOC_PATH"] = FIXTURE
