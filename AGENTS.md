@@ -82,6 +82,13 @@ also registered as a tool.
   cluster). Each module has a `register(mcp)` function.
 - `proxmox_mcp/tools/` — mutation operations: lifecycle (start/stop/reboot),
   package updates, task tracking. Same `register(mcp)` pattern.
+- `proxmox_mcp/confirm.py` — planned: `require_confirmation()` guard for
+  destructive tools.
+- `proxmox_mcp/schema.py` — planned: fetches and caches the cluster's API
+  schema (api-viewer).
+- `proxmox_mcp/tools/api.py` — planned: generic schema-driven tools
+  (`api_search`, `api_describe`, `api_get`, `api_call`).
+- `proxmox_mcp/prompts.py` — planned: workflow prompts.
 - `scripts/smoke_test.py` — the `make smoke` check.
 
 `mcp` is pinned to the 2.x line (`<3`). A new major is a migration, not a
@@ -103,6 +110,10 @@ registered as tools.**
 
 This maps directly onto the MCP spec: resources are safe, idempotent reads;
 tools are effectful actions.
+
+Exception: the generic schema-driven `api_get` tool (`tools/api.py`) is the
+only tool that is also a resource — and only where the SDK can express a
+resource template for it. Curated reads keep the rule above.
 
 ### Dual registration of reads — deliberate, do not "fix"
 
@@ -141,6 +152,10 @@ an error the model should read must be a `ProxmoxError` (or the SDK's
 expected failure; it reaches the client as a bare "Error executing tool".
 `make smoke` checks that a 403 still surfaces its permission message.
 
+`handle_proxmox_error` supports both sync and async `def` functions. Tools
+that need `Context` (elicitation) are async and run proxmoxer calls via
+`anyio.to_thread.run_sync`.
+
 Decorator order matters — `@mcp.resource()` or `@mcp.tool()` must be
 outermost:
 
@@ -158,6 +173,9 @@ def get_node_status(node: str) -> str:
 2. **Mutating (POST/PUT/DELETE):** add to a module in `tools/`, use
    `@mcp.tool()` + `@handle_proxmox_error()`.
 3. Implement `register(mcp: MCPServer)` and import/call it in `server.py`.
+4. Give every tool `ToolAnnotations` (`readOnlyHint`/`destructiveHint`/
+   `idempotentHint`) and a title; destructive tools go through the confirm
+   guard.
 
 ## Vulnerability policy
 
@@ -209,8 +227,18 @@ the change as scanned.
 - Do not weaken TLS verification defaults (`PROXMOX_VERIFY_SSL`) or the
   permission checks in `handle_proxmox_error` without the user asking for it
   explicitly.
-- Mutating tools act on real infrastructure. Do not add tools that delete
-  guests, storage, or snapshots without the user asking for that endpoint.
+- Mutating tools act on real infrastructure. Destructive tools — delete,
+  rollback, restore, stop, reboot, migrate, config/disk/network/firewall/
+  storage/ACL changes, and every generic `api_call` — are allowed only when
+  they call `require_confirmation()` from `proxmox_mcp/confirm.py` before
+  contacting Proxmox, carry a `confirm_token: str | None = None` parameter,
+  and are annotated with `ToolAnnotations(destructiveHint=True)`.
+- Endpoints that return tickets or secrets (`/access/ticket`, `vncproxy`,
+  `termproxy`, `spiceproxy`, `vncwebsocket`, `mtunnel`) must never be
+  exposed, generic or curated. Agent `exec`/`file-write` (and LXC `exec`)
+  must never be exposed generically; the only allowed use is the
+  whitelisted apt commands in `tools/updates.py`, and that whitelist must
+  not be widened without the user asking.
 
 ## Workflow
 
