@@ -19,7 +19,7 @@ An STDIO-based [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 
 ## Prerequisites
 
 - Python 3.10+
-- A Proxmox VE cluster (version 7.x or 8.x)
+- A Proxmox VE cluster (7.x or later; the API schema is read from the cluster itself, so the generic layer matches its version)
 - An API token or user credentials with appropriate permissions
 
 ### For VM Package Updates
@@ -40,7 +40,7 @@ Requires [uv](https://docs.astral.sh/uv/) for dependency management.
 
 ```bash
 # Clone the repository
-git clone <repository-url>
+git clone https://github.com/renewelches/proxmox-stdio-mcp.git
 cd proxmox-stdio-mcp
 
 # Install dependencies
@@ -62,13 +62,27 @@ uv run proxmox-mcp
 | `PROXMOX_PASSWORD`     | Auth     | Password                                                              |
 | `PROXMOX_TOKEN_ID`     | Auth     | API token ID (e.g. `user@pam!my-token`)                               |
 | `PROXMOX_TOKEN_SECRET` | Auth     | API token secret                                                      |
-| `PROXMOX_VERIFY_SSL`   | No       | SSL verification: `true` or `false` (default: `true`)                 |
+| `PROXMOX_VERIFY_SSL`   | No       | SSL verification: `true` or `false` (default: `true`). Prefer `REQUESTS_CA_BUNDLE` over `false` |
+| `REQUESTS_CA_BUNDLE`   | No       | PEM file with the CA that signed the cluster's certificate (see below) |
 | `PROXMOX_MCP_READ_ONLY` | No      | `true` refuses every mutating tool (default: unset, writes allowed)   |
 | `PROXMOX_APIDOC_PATH`  | No       | Local `apidoc.js` or JSON schema, used instead of fetching from the cluster |
 
 ### Generic API Schema
 
 The generic API layer (`api_search`, `api_describe`, `api_get`, `api_call`) reads the cluster's own API schema. It is fetched once from `https://<host>:<port>/pve-docs/api-viewer/apidoc.js` and cached for 7 days under `$XDG_CACHE_HOME/proxmox-mcp/` (default `~/.cache/proxmox-mcp/`). The fetch is a plain unauthenticated GET — it never sends credentials. Set `PROXMOX_APIDOC_PATH` to a local `apidoc.js` or JSON schema to skip the fetch entirely, for example in offline environments.
+
+### Self-Signed or Private-CA Certificates
+
+Python does not use the macOS keychain or the system trust store; it trusts only the CA bundle that ships with `requests`. A cluster whose certificate is signed by a homelab CA, or the default self-signed Proxmox CA, fails with `SSLCertVerificationError` even if your browser trusts it.
+
+Keep verification on and point `REQUESTS_CA_BUNDLE` at the CA certificate instead of setting `PROXMOX_VERIFY_SSL=false`:
+
+```bash
+# The Proxmox cluster CA is on every node at /etc/pve/pve-root-ca.pem
+scp root@pve1:/etc/pve/pve-root-ca.pem ~/.config/proxmox-mcp/ca.pem
+```
+
+Then add `"REQUESTS_CA_BUNDLE": "/Users/you/.config/proxmox-mcp/ca.pem"` to the server's `env`. It applies to both the API client and the schema fetch. `PROXMOX_VERIFY_SSL=false` turns verification off completely; use it only for a throwaway test cluster.
 
 ### Authentication Priority
 
@@ -109,7 +123,7 @@ For active development or when running directly from the project directory:
         "PROXMOX_HOST": "https://pve.example.com:8006",
         "PROXMOX_TOKEN_ID": "user@pam!mcp-token",
         "PROXMOX_TOKEN_SECRET": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-        "PROXMOX_VERIFY_SSL": "false"
+        "REQUESTS_CA_BUNDLE": "/path/to/pve-root-ca.pem"
       }
     }
   }
@@ -143,7 +157,7 @@ uv tool install dist/proxmox_mcp-0.3.0-py3-none-any.whl
         "PROXMOX_HOST": "https://pve.example.com:8006",
         "PROXMOX_TOKEN_ID": "user@pam!mcp-token",
         "PROXMOX_TOKEN_SECRET": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-        "PROXMOX_VERIFY_SSL": "false"
+        "REQUESTS_CA_BUNDLE": "/path/to/pve-root-ca.pem"
       }
     }
   }
@@ -161,7 +175,7 @@ claude mcp add proxmox \
   -e PROXMOX_HOST=https://pve.example.com:8006 \
   -e PROXMOX_TOKEN_ID=user@pam!mcp-token \
   -e PROXMOX_TOKEN_SECRET=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
-  -e PROXMOX_VERIFY_SSL=false \
+  -e REQUESTS_CA_BUNDLE=/path/to/pve-root-ca.pem \
   -- uvx --from /path/to/dist/proxmox_mcp-0.3.0-py3-none-any.whl proxmox-mcp
 ```
 
@@ -180,13 +194,13 @@ claude mcp add proxmox \
   -e PROXMOX_HOST=https://pve.example.com:8006 \
   -e PROXMOX_TOKEN_ID=user@pam!mcp-token \
   -e PROXMOX_TOKEN_SECRET=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
-  -e PROXMOX_VERIFY_SSL=false \
+  -e REQUESTS_CA_BUNDLE=/path/to/pve-root-ca.pem \
   -- proxmox-mcp
 ```
 
 Verify the server is registered: `claude mcp list`
 
-By default, `claude mcp add` registers the server at user scope (`~/.claude/claude_desktop_config.json`). Pass `--scope project` to register it in `.mcp.json` in the current directory instead (useful for project-specific setups checked into version control).
+By default, `claude mcp add` registers the server at local scope: only you, only in the current project. Pass `--scope user` to make it available in all your projects, or `--scope project` to write it to `.mcp.json` in the current directory. Do not put a real token secret in a `.mcp.json` that is checked into version control.
 
 ### Verifying a Release
 
@@ -495,14 +509,14 @@ Seven prompts are registered for common operations:
   All other commands are rejected.
 
 - **Schema fetch never sends credentials**: The generic API schema is fetched from the cluster over an unauthenticated GET; `PROXMOX_APIDOC_PATH` lets you use a local file instead.
-- **SSL Verification**: Enabled by default (`PROXMOX_VERIFY_SSL=true`). Set `false` only for self-signed certificates in trusted environments.
+- **SSL Verification**: Enabled by default (`PROXMOX_VERIFY_SSL=true`). For a self-signed or private CA, set `REQUESTS_CA_BUNDLE` to the CA certificate rather than turning verification off.
 
 ## Error Handling
 
 All resources and tools include permission-aware error handling. When the API token lacks a required privilege, the error message tells you exactly which Proxmox permission is missing:
 
 ```
-Permission denied: ["perm", "/vms/100", ["VM.PowerMgmt"]] — ensure the API token/user has this privilege.
+Permission denied: ["perm", "/vms/{vmid}", ["VM.PowerMgmt"]] — ensure the API token/user has this privilege. Proxmox response: ...
 ```
 
 Other error types (401 auth failure, 404 not found, 500 server error) also return clear, actionable messages.
@@ -511,11 +525,11 @@ Other error types (401 auth failure, 404 not found, 500 server error) also retur
 
 The server is designed to be extended with additional Proxmox API endpoints. The rules are in [AGENTS.md](AGENTS.md) — read it first:
 
-1. Read-only GET operations go in `proxmox_mcp/resources/` with `@mcp.tool()` stacked above `@mcp.resource()` (dual registration is deliberate — Claude Desktop and Claude Code do not read resources on their own).
-2. Mutating operations go in `proxmox_mcp/tools/` with `@mcp.tool()` only.
+1. Read-only GET operations go in `proxmox_mcp/resources/` with `@mcp.tool(title=..., annotations=READ)` stacked above `@mcp.resource()` (dual registration is deliberate — Claude Desktop and Claude Code do not read resources on their own).
+2. Mutating operations go in `proxmox_mcp/tools/` with `@mcp.tool(title=..., annotations=...)` only.
 3. Every function is decorated with `@handle_proxmox_error('["perm", "/path", ["Required.Privilege"]]')`.
-4. Destructive tools carry `destructiveHint` annotations and the confirm guard (`require_confirmation`) — see `proxmox_mcp/confirm.py`.
-5. Import and register the module in `proxmox_mcp/server.py`.
+4. Destructive tools use `destructive(...)` annotations and call the confirm guard (`require_confirmation`) before changing anything — see `proxmox_mcp/confirm.py`.
+5. Import and register the module in `proxmox_mcp/server.py`, and run `make check`.
 
 ## License
 
