@@ -73,10 +73,17 @@ def _fake_proxmox():
 
 def _fake_guest_proxmox():
     """A fake ProxmoxAPI for the guest-management checks."""
-    counter = {"config_put": 0, "snapshot_delete": 0, "delete": 0}
+    counter = {"config_put": 0, "snapshot_delete": 0, "delete": 0, "post": 0}
 
     def _node(_node_name):
         node = MagicMock(name=f"node({_node_name})")
+
+        def _post(**kwargs):
+            counter["post"] += 1
+            return "UPID:fake"
+
+        node.qemu.post.side_effect = _post
+        node.lxc.post.side_effect = _post
 
         def _vmid(vmid):
             vm = MagicMock(name=f"qemu({vmid})")
@@ -323,6 +330,49 @@ async def _run() -> int:
         if guest_counter["config_put"] != 1:
             print(
                 f"error: guest_config_set delete touched Proxmox: {guest_counter['config_put']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_config_set: changes-key delete requires confirmation, PUT not called.
+        result = await client.call_tool(
+            "guest_config_set",
+            {
+                "kind": "qemu",
+                "node": "pve",
+                "vmid": 100,
+                "changes": {"delete": "scsi1"},
+            },
+        )
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(
+                f"error: guest_config_set changes-key delete did not require confirmation: "
+                f"{text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if guest_counter["config_put"] != 1:
+            print(
+                f"error: guest_config_set changes-key delete touched Proxmox: "
+                f"{guest_counter['config_put']}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # guest_create with a restore-style option is rejected, zero POST calls.
+        post_before = guest_counter["post"]
+        result = await client.call_tool(
+            "guest_create",
+            {"kind": "qemu", "node": "pve", "vmid": 100, "options": {"force": 1}},
+        )
+        text = await _text(result)
+        if not (result.is_error and "guest_restore" in text):
+            print(f"error: guest_create with force was not rejected: {text!r}", file=sys.stderr)
+            return 1
+        if guest_counter["post"] != post_before:
+            print(
+                f"error: guest_create force rejection touched Proxmox: {guest_counter['post']}",
                 file=sys.stderr,
             )
             return 1

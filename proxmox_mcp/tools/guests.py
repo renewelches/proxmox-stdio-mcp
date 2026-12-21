@@ -15,16 +15,25 @@ from proxmox_mcp.errors import ProxmoxError, handle_proxmox_error
 from proxmox_mcp.guests import guest_api, guest_preview, task_json
 
 _DESTRUCTIVE_KEY_RE = re.compile(
-    r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused|net|mp|rootfs)\d*$"
+    r"^(scsi|virtio|sata|ide|efidisk|tpmstate|unused|net|mp|rootfs|hostpci|usb)\d*$",
+    re.IGNORECASE,
 )
 
 _VMS_ALLOCATE = '["perm", "/vms/{vmid}", ["VM.Allocate"]]'
-_VMS_CLONE = '["perm", "/vms/{vmid}", ["VM.Clone"]]'
-_VMS_CONFIG_OPTIONS = '["perm", "/vms/{vmid}", ["VM.Config.Options"]]'
+_VMS_CLONE = (
+    '["and", ["perm", "/vms/{vmid}", ["VM.Clone"]], ["perm", "/vms/{newid}", ["VM.Allocate"]]]'
+)
+_VMS_CONFIG_OPTIONS = (
+    '["perm", "/vms/{vmid}", ["VM.Config.Disk", "VM.Config.CPU", "VM.Config.Memory", '
+    '"VM.Config.Network", "VM.Config.Options"], "any", 1]'
+)
 _VMS_CONFIG_DISK = '["perm", "/vms/{vmid}", ["VM.Config.Disk"]]'
 _VMS_SNAPSHOT = '["perm", "/vms/{vmid}", ["VM.Snapshot"]]'
 _VMS_SNAPSHOT_ROLLBACK = '["perm", "/vms/{vmid}", ["VM.Snapshot.Rollback"]]'
-_VMS_BACKUP = '["perm", "/vms/{vmid}", ["VM.Backup"]]'
+_VMS_BACKUP = (
+    '["and", ["perm", "/vms/{vmid}", ["VM.Backup"]], '
+    '["perm", "/storage/{storage}", ["Datastore.AllocateSpace"]]]'
+)
 _VMS_MIGRATE = '["perm", "/vms/{vmid}", ["VM.Migrate"]]'
 
 
@@ -47,7 +56,13 @@ def _is_destructive_config(changes: dict, delete: list[str] | None) -> bool:
     """Whether a config change is destructive enough to require confirmation."""
     if delete:
         return True
-    return any(_DESTRUCTIVE_KEY_RE.match(key) for key in changes)
+    for key in changes:
+        normalized = str(key).strip().lower()
+        if normalized in ("delete", "revert"):
+            return True
+        if _DESTRUCTIVE_KEY_RE.match(normalized):
+            return True
+    return False
 
 
 def register(mcp: MCPServer) -> None:
@@ -69,8 +84,18 @@ def register(mcp: MCPServer) -> None:
 
         Returns the task UPID for tracking the operation.
         Permission required: VM.Allocate on /vms/{vmid}
+
+        Options {"archive", "restore", "force"} are rejected — use guest_restore instead.
         """
         _validate_kind(kind)
+        rejected = [
+            key for key in options if str(key).strip().lower() in ("archive", "restore", "force")
+        ]
+        if rejected:
+            raise ProxmoxError(
+                f"Unsupported creation option(s) {rejected!r}: restoring or overwriting a guest "
+                "is not a create. Use guest_restore instead."
+            )
         ensure_writable()
         proxmox = create_proxmox_client()
         if vmid is None:
@@ -107,7 +132,7 @@ def register(mcp: MCPServer) -> None:
             storage: Target storage for a full clone
 
         Returns the task UPID for tracking the operation.
-        Permission required: VM.Clone on /vms/{vmid}
+        Permission required: VM.Clone on /vms/{vmid} and VM.Allocate on /vms/{newid}
         """
         _validate_kind(kind)
         ensure_writable()
@@ -148,7 +173,7 @@ def register(mcp: MCPServer) -> None:
             delete: Configuration keys to delete (e.g. ["scsi1"])
 
         Returns a JSON object describing the change.
-        Permission required: VM.Config.Options on /vms/{vmid}
+        Permission required: VM.Config.* (any of Disk, CPU, Memory, Network, Options) on /vms/{vmid}
         """
         _validate_kind(kind)
         destructive_change = _is_destructive_config(changes, delete)
@@ -170,7 +195,7 @@ def register(mcp: MCPServer) -> None:
             )
         else:
             ensure_writable()
-            proxmox = create_proxmox_client()
+            proxmox = await anyio.to_thread.run_sync(create_proxmox_client)
         params = _coerce_bools(dict(changes))
         if delete:
             params["delete"] = ",".join(delete)
@@ -451,7 +476,8 @@ def register(mcp: MCPServer) -> None:
             notes: Notes for the backup (sent as the vzdump notes-template)
 
         Returns the task UPID for tracking the operation.
-        Permission required: VM.Backup on /vms/{vmid}
+        Permission required: VM.Backup on /vms/{vmid} and Datastore.AllocateSpace on
+        /storage/{storage}
         """
         params = {"vmid": str(vmid), "mode": mode, "compress": compress}
         if storage is not None:
@@ -459,7 +485,7 @@ def register(mcp: MCPServer) -> None:
         if notes is not None:
             params["notes-template"] = notes
         ensure_writable()
-        proxmox = create_proxmox_client()
+        proxmox = await anyio.to_thread.run_sync(create_proxmox_client)
         if mode in ("suspend", "stop"):
             preview = {
                 "node": node,
