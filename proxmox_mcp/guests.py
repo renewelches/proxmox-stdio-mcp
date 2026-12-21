@@ -1,5 +1,6 @@
-"""Shared helpers for building confirmation previews for guest actions."""
+"""Shared helpers for guest (QEMU/LXC) actions."""
 
+import json
 from typing import Literal
 
 import anyio
@@ -8,6 +9,7 @@ from proxmoxer import ProxmoxAPI
 from proxmoxer.core import ResourceException
 
 from proxmox_mcp.auth import create_proxmox_client
+from proxmox_mcp.errors import ProxmoxError
 
 
 async def guest_preview(
@@ -41,3 +43,19 @@ async def guest_preview(
         return proxmox, preview
 
     return await anyio.to_thread.run_sync(_build)
+
+
+def guest_api(proxmox: ProxmoxAPI, node: str, kind: str, vmid: int):
+    """Return the proxmoxer resource for a guest (qemu or lxc)."""
+    if kind == "lxc":
+        return proxmox.nodes(node).lxc(vmid)
+    if kind == "qemu":
+        return proxmox.nodes(node).qemu(vmid)
+    raise ProxmoxError(f"Unknown guest kind {kind!r}: expected 'qemu' or 'lxc'")
+
+
+def task_json(upid, action: str, kind: str, vmid: int, node: str, **extra) -> str:
+    """Return the UPID response shape used by the lifecycle tools."""
+    return json.dumps(
+        {"upid": upid, "action": action, "type": kind, "vmid": vmid, "node": node, **extra}
+    )
