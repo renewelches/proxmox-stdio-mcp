@@ -27,7 +27,12 @@ from proxmoxer.core import ResourceException
 
 import proxmox_mcp.guests as guests
 import proxmox_mcp.resources.nodes as nodes
+import proxmox_mcp.tools.api as api_module
+from proxmox_mcp.safety import redact
+from proxmox_mcp.schema import match_path
 from proxmox_mcp.server import mcp
+
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "apidoc_min.js")
 
 
 def _forbidden() -> None:
@@ -58,6 +63,9 @@ def _fake_proxmox():
 
     fake = MagicMock(name="proxmox")
     fake.nodes.side_effect = _node
+    fake.get.return_value = {"data": "ok"}
+    fake.delete.return_value = "UPID:fake"
+    fake.post.return_value = "UPID:fake"
     return fake, counter
 
 
@@ -123,6 +131,7 @@ async def _run() -> int:
     # Token flow (client without elicitation).
     fake, counter = _fake_proxmox()
     guests.create_proxmox_client = lambda: fake
+    api_module.create_proxmox_client = lambda: fake
     token = None
     async with Client(mcp) as client:
         result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
@@ -182,6 +191,7 @@ async def _run() -> int:
         return types.ElicitResult(action="accept", content={"confirm": True})
 
     guests.create_proxmox_client = lambda: fake
+    api_module.create_proxmox_client = lambda: fake
     async with Client(mcp, elicitation_callback=decline, mode="legacy") as client:
         result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
         text = await _text(result)
@@ -201,6 +211,122 @@ async def _run() -> int:
         if counter["stops"] != 2:
             print("error: accepted elicitation did not run the stop", file=sys.stderr)
             return 1
+
+    # API schema checks (no network).
+    os.environ["PROXMOX_APIDOC_PATH"] = FIXTURE
+    try:
+        # match_path round-trip.
+        try:
+            template, params = match_path("/nodes/pve1/qemu/100")
+        except Exception as exc:
+            print(f"error: match_path failed: {exc}", file=sys.stderr)
+            return 1
+        if template != "/nodes/{node}/qemu/{vmid}" or params != {"node": "pve1", "vmid": "100"}:
+            print(f"error: match_path mismatch: {template!r} {params!r}", file=sys.stderr)
+            return 1
+
+        # redact hides both values.
+        redacted = redact({"ticket": "x", "data": [{"tokenid": "a", "value": "s"}]})
+        if redacted["ticket"] != "<redacted>" or redacted["data"][0]["value"] != "<redacted>":
+            print(f"error: redact failed: {redacted!r}", file=sys.stderr)
+            return 1
+
+        async with Client(mcp) as client:
+            # api_search finds the status endpoint; denylisted paths never appear.
+            result = await client.call_tool("api_search", {"query": "status"})
+            text = await _text(result)
+            if result.is_error or "/nodes/{node}/status" not in text:
+                print(
+                    f"error: api_search did not find /nodes/{{node}}/status: {text!r}",
+                    file=sys.stderr,
+                )
+                return 1
+            result = await client.call_tool("api_search", {"query": "ticket"})
+            text = await _text(result)
+            if "/access/ticket" in text:
+                print(f"error: api_search returned a denylisted path: {text!r}", file=sys.stderr)
+                return 1
+
+            # api_get path traversal rejected.
+            result = await client.call_tool("api_get", {"path": "/../etc"})
+            if not result.is_error:
+                print("error: api_get accepted a path traversal", file=sys.stderr)
+                return 1
+
+            # api_call to a denylisted path refused before confirmation.
+            result = await client.call_tool(
+                "api_call", {"method": "POST", "path": "/nodes/pve/qemu/100/agent/exec"}
+            )
+            text = await _text(result)
+            if not (result.is_error and "Refused" in text):
+                print(f"error: api_call did not refuse agent/exec: {text!r}", file=sys.stderr)
+                return 1
+
+            # Unknown parameter rejected.
+            result = await client.call_tool(
+                "api_get", {"path": "/nodes/pve/status", "params": {"bogus": 1}}
+            )
+            text = await _text(result)
+            if not (result.is_error and "Unknown parameter" in text):
+                print(f"error: unknown parameter not rejected: {text!r}", file=sys.stderr)
+                return 1
+
+            # Enum violation rejected before any call.
+            result = await client.call_tool(
+                "api_call",
+                {"method": "POST", "path": "/nodes/pve/status", "params": {"command": "bogus"}},
+            )
+            text = await _text(result)
+            if not (result.is_error and "Invalid value" in text):
+                print(f"error: enum violation not rejected: {text!r}", file=sys.stderr)
+                return 1
+
+            # DELETE without a token: refused, delete never called.
+            result = await client.call_tool(
+                "api_call",
+                {"method": "DELETE", "path": "/nodes/pve/qemu/100", "params": {"purge": True}},
+            )
+            text = await _text(result)
+            if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+                print(f"error: DELETE did not require confirmation: {text!r}", file=sys.stderr)
+                return 1
+            if fake.delete.call_count != 0:
+                print("error: DELETE touched Proxmox before confirmation", file=sys.stderr)
+                return 1
+            match = re.search(r"confirm_token='([^']+)'", text)
+            if not match:
+                print(f"error: no confirm token in message: {text!r}", file=sys.stderr)
+                return 1
+            token3 = match.group(1)
+
+            # DELETE with the token: called once with purge=1.
+            result = await client.call_tool(
+                "api_call",
+                {
+                    "method": "DELETE",
+                    "path": "/nodes/pve/qemu/100",
+                    "params": {"purge": True},
+                    "confirm_token": token3,
+                },
+            )
+            text = await _text(result)
+            if result.is_error:
+                print(f"error: confirmed DELETE failed: {text!r}", file=sys.stderr)
+                return 1
+            if fake.delete.call_count != 1:
+                print(
+                    f"error: confirmed DELETE not called once: {fake.delete.call_count}",
+                    file=sys.stderr,
+                )
+                return 1
+            if fake.delete.call_args.args[0] != "nodes/pve/qemu/100":
+                print(f"error: DELETE path mismatch: {fake.delete.call_args}", file=sys.stderr)
+                return 1
+            if fake.delete.call_args.kwargs.get("purge") != 1:
+                print(f"error: DELETE purge mismatch: {fake.delete.call_args}", file=sys.stderr)
+                return 1
+    finally:
+        os.environ.pop("PROXMOX_APIDOC_PATH", None)
 
     # PROXMOX_MCP_READ_ONLY refuses mutating tools.
     os.environ["PROXMOX_MCP_READ_ONLY"] = "true"
