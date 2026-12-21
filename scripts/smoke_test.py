@@ -9,8 +9,9 @@ that Proxmox errors reach the client instead of MCPServer's generic
 Also checks that every tool carries a title and annotations with an explicit
 read_only_hint or destructive_hint, that destructive tools carry a
 confirm_token property, that the token flow refuses to act before
-confirmation, that the elicitation path cancels/accepts correctly, and that
-PROXMOX_MCP_READ_ONLY refuses mutating tools.
+confirmation, that the elicitation path cancels/accepts correctly, that
+PROXMOX_MCP_READ_ONLY refuses mutating tools, and that the workflow prompts
+are registered, render, and only name registered tools.
 """
 
 import asyncio
@@ -207,6 +208,65 @@ async def _run() -> int:
     if not (result.is_error and "Sys.Audit" in text):
         print(f"error: permission message did not reach the client: {text!r}", file=sys.stderr)
         return 1
+
+    # Workflow prompts: registered, renderable, only name registered tools,
+    # and mutating prompts carry the confirmation rules.
+    sample_prompts = {
+        "cluster_health_check": {},
+        "safe_guest_update": {"node": "pve1", "vmid": "100", "kind": "qemu"},
+        "snapshot_before_change": {
+            "node": "pve1",
+            "vmid": "100",
+            "kind": "qemu",
+            "change": "disk resize",
+        },
+        "migrate_guest": {"node": "pve1", "vmid": "100", "target": "pve2", "kind": "qemu"},
+        "backup_and_restore_test": {
+            "node": "pve1",
+            "vmid": "100",
+            "kind": "qemu",
+            "storage": "local",
+        },
+        "capacity_report": {},
+        "troubleshoot_guest": {"node": "pve1", "vmid": "100", "kind": "qemu"},
+    }
+    mutating_prompts = {
+        "safe_guest_update",
+        "snapshot_before_change",
+        "migrate_guest",
+        "backup_and_restore_test",
+    }
+    prompt_names = {p.name for p in await mcp.list_prompts()}
+    missing_prompts = sorted(set(sample_prompts) - prompt_names)
+    if missing_prompts:
+        print(f"error: prompts not registered: {missing_prompts}", file=sys.stderr)
+        return 1
+    tool_names = set(tools)
+    prompt_word = re.compile(
+        r"\b(?:get|guest|vm|lxc|node|api|storage|firewall|ha|acl|list|refresh)_[a-z_]+\b"
+    )
+    for prompt_name, args in sample_prompts.items():
+        prompt_result = await mcp.get_prompt(prompt_name, args)
+        if not isinstance(prompt_result, types.GetPromptResult):
+            print(
+                f"error: prompt {prompt_name} returned {type(prompt_result).__name__}",
+                file=sys.stderr,
+            )
+            return 1
+        prompt_text = "\n".join(getattr(m.content, "text", "") for m in prompt_result.messages)
+        invented = sorted({w for w in prompt_word.findall(prompt_text) if w not in tool_names})
+        if invented:
+            print(
+                f"error: prompt {prompt_name} names unregistered tools: {invented}",
+                file=sys.stderr,
+            )
+            return 1
+        if prompt_name in mutating_prompts and "CONFIRMATION REQUIRED" not in prompt_text:
+            print(
+                f"error: prompt {prompt_name} is missing CONFIRMATION REQUIRED",
+                file=sys.stderr,
+            )
+            return 1
 
     # Token flow (client without elicitation).
     fake, counter = _fake_proxmox()
@@ -744,7 +804,8 @@ async def _run() -> int:
 
     print(
         f"ok: version {expected}, {len(tools)} tools, {len(resources)} resources, "
-        "errors surface, confirm guard ok"
+        "errors surface, confirm guard ok, "
+        f"{len(sample_prompts)} workflow prompts ok"
     )
     return 0
 
