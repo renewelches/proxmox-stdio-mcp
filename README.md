@@ -319,7 +319,9 @@ pveum user add mcp@pve
 pveum role add MCPReadOnly -privs "Sys.Audit,VM.Audit"
 
 # Create a role with full MCP permissions
-pveum role add MCPFull -privs "Sys.Audit,Sys.Syslog,Sys.Modify,Sys.PowerMgmt,Sys.Console,VM.Audit,VM.Allocate,VM.Clone,VM.Config.*,VM.Snapshot,VM.Snapshot.Rollback,VM.Backup,VM.Migrate,VM.Console,VM.Monitor,Datastore.Allocate,Datastore.AllocateSpace,SDN.Audit,Pool.Audit,Permissions.Modify"
+pveum role add MCPFull -privs "Sys.Audit,Sys.Syslog,Sys.Modify,Sys.PowerMgmt,Sys.Console,VM.Audit,VM.Allocate,VM.Clone,VM.Config.CDROM,VM.Config.CPU,VM.Config.Cloudinit,VM.Config.Disk,VM.Config.HWType,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.Snapshot,VM.Snapshot.Rollback,VM.Backup,VM.Migrate,VM.Console,VM.Monitor,Datastore.Audit,Datastore.Allocate,Datastore.AllocateSpace,SDN.Audit,Pool.Audit,Permissions.Modify"
+# pveum does not accept wildcards such as VM.Config.*; list each privilege.
+# On PVE 9, VM.Monitor is replaced by the VM.GuestAgent.* privileges (needed by vm_exec_update).
 
 # Assign the role (use MCPReadOnly or MCPFull)
 pveum aclmod / -user mcp@pve -role MCPFull
