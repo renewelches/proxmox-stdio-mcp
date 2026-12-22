@@ -7,11 +7,11 @@ from importlib.metadata import version
 from mcp.server.mcpserver import MCPServer
 
 from proxmox_mcp import prompts
+from proxmox_mcp.confirm import read_only_enabled
 from proxmox_mcp.toolsets import (
     GROUPS,
     ConfigError,
     parse_toolsets,
-    read_only_enabled,
     registered_tool_names,
     registered_tools,
 )
@@ -27,9 +27,10 @@ def create_server() -> MCPServer:
     """
     groups = parse_toolsets(os.environ.get("PROXMOX_MCP_TOOLSETS"))
     mcp = MCPServer("Proxmox MCP Server", version=version("proxmox-mcp"))
-    for name in sorted(groups):
-        for register in GROUPS[name]:
-            register(mcp)
+    for name in GROUPS:
+        if name in groups:
+            for register in GROUPS[name]:
+                register(mcp)
     if read_only_enabled():
         for tool in registered_tools(mcp):
             annotations = tool.annotations

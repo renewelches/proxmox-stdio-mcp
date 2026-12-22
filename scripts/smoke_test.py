@@ -977,7 +977,7 @@ async def _run() -> int:
 
     try:
         # Unknown names raise ConfigError naming the unknown one and the valid list.
-        for value in ("bogus", "power,bogus"):
+        for value in ("bogus", "power,bogus", "power,all,bogus"):
             _set_matrix_env(value, None)
             try:
                 create_server()

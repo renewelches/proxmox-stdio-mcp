@@ -97,9 +97,8 @@ Package `proxmox_mcp/`:
   `toolsets.GROUPS`.
 - `toolsets.py` — `GROUPS` (toolset name → the `register` functions of its
   modules), `parse_toolsets()` (the `PROXMOX_MCP_TOOLSETS` parsing, with
-  `ConfigError`), `registered_tools()`/`registered_tool_names()` (sync tool
-  listing via the SDK's `ToolManager`), and the re-exported
-  `read_only_enabled()`.
+  `ConfigError`), and `registered_tools()`/`registered_tool_names()` (sync
+  tool listing via the SDK's `ToolManager`).
 - `auth.py` — builds the `ProxmoxAPI` client from env vars (password or API
   token). Password auth logs in over the network, so async code must never
   call `create_proxmox_client()` on the event loop.

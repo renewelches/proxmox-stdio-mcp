@@ -86,7 +86,7 @@ group name stops the server at startup with a clear error and exit code 2.
 
 `core` is always registered, so `PROXMOX_MCP_TOOLSETS=power` gives you `core` plus the `power` tools.
 
-Claude Code defers tool definitions through tool search, so the default (all) is fine there. Clients without tool search — Claude Desktop, Cursor — should use a smaller set, e.g. `PROXMOX_MCP_TOOLSETS=core,power,api`, to keep the tool list manageable.
+Claude Code defers tool definitions through tool search, so the default (all) is fine there. For clients that load every tool definition up front, use a smaller set, e.g. `PROXMOX_MCP_TOOLSETS=core,power,api` (20 tools).
 
 In read-only mode (`PROXMOX_MCP_READ_ONLY=true`) every tool whose annotations are not read-only is hidden at startup — not merely refused. Resources stay, since they are reads. The confirmation guard still refuses any mutating call that slips through.
 

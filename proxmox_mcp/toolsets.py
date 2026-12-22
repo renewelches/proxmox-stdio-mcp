@@ -10,7 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from proxmox_mcp.confirm import read_only_enabled  # noqa: F401  (re-exported for the server)
+from mcp.server.mcpserver.tools import Tool
+
 from proxmox_mcp.resources import cluster, guest_basics, guests, infra, nodes
 from proxmox_mcp.tools import api, lifecycle, tasks, updates
 from proxmox_mcp.tools import guests as guest_tools
@@ -50,12 +51,14 @@ def parse_toolsets(value: str | None) -> set[str]:
         return set(GROUPS)
     names: set[str] = set()
     unknown: list[str] = []
+    saw_all = False
     for item in value.split(","):
         item = item.strip().lower()
         if not item:
             continue
         if item == "all":
-            return set(GROUPS)
+            saw_all = True
+            continue
         if item in GROUPS:
             names.add(item)
         else:
@@ -64,11 +67,13 @@ def parse_toolsets(value: str | None) -> set[str]:
         raise ConfigError(
             f"Unknown toolset(s): {', '.join(sorted(unknown))}. Valid: {', '.join(_VALID_NAMES)}"
         )
+    if saw_all:
+        return set(GROUPS)
     names.add("core")
     return names
 
 
-def registered_tools(mcp: MCPServer):
+def registered_tools(mcp: MCPServer) -> list[Tool]:
     """List the registered tools synchronously.
 
     MCPServer has no public sync list_tools(); this relies on the SDK's
