@@ -111,12 +111,13 @@ Package `proxmox_mcp/`:
   redaction (`redact`).
 - `formatting.py` — converts raw byte/uptime values to readable strings.
 - `prompts.py` — the workflow prompts (`@mcp.prompt`).
-- `resources/` — reads (resource + tool): `nodes`, `lxc`, `qemu`, `cluster`,
+- `resources/` — reads (resource + tool): `nodes`, `guest_basics` (guest
+  status/config, node and cluster guest lists), `cluster`,
   `guests` (snapshots, pending config, RRD, next VMID, storage content,
   backup jobs) and `infra` (cluster resources/log, HA, firewall, SDN, pools,
   access, Ceph, node services/syslog/disks/certificates/subscription).
-- `tools/` — actions: `lifecycle` (start/stop/shutdown/suspend/resume/
-  reboot), `guests` (create, clone, config, disks, snapshots, backup,
+- `tools/` — actions: `lifecycle` (`guest_power_on`, `guest_power_off`),
+  `guests` (create, clone, config, disks, snapshots, backup,
   restore, migrate, template, delete), `infra` (storage, node network,
   firewall rules, HA, ACL, node services, node power), `updates` (apt),
   `tasks` (task status/log/list) and `api` (`api_search`, `api_describe`,
@@ -207,20 +208,22 @@ outermost, `@handle_proxmox_error()` innermost. A destructive tool looks
 like this:
 
 ```python
-@mcp.tool(title="Stop LXC container", annotations=destructive(idempotent=True))
+@mcp.tool(title="Power off, suspend or reboot guest", annotations=destructive(idempotent=False))
 @handle_proxmox_error('["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]')
-async def lxc_stop(node: str, vmid: int, ctx: Context, confirm_token: str | None = None) -> str:
-    proxmox, preview = await guest_preview(node, vmid, "lxc", "hard stop")
+async def guest_power_off(
+    node: str, vmid: int, kind: str, action: str, ctx: Context, confirm_token: str | None = None
+) -> str:
+    proxmox, preview = await guest_preview(node, vmid, kind, "hard stop")
     await require_confirmation(
         ctx,
-        tool="lxc_stop",
-        action=f"Hard-stop LXC {vmid} on {node}",
+        tool="guest_power_off",
+        action=f"Hard-stop {kind} {vmid} on {node}",
         preview=preview,
-        args={"node": node, "vmid": vmid},
+        args={"node": node, "vmid": vmid, "kind": kind, "action": action},
         confirm_token=confirm_token,
     )
     upid = await anyio.to_thread.run_sync(
-        lambda: proxmox.nodes(node).lxc(vmid).status.stop.post()
+        lambda: guest_api(proxmox, node, kind, vmid).status.stop.post()
     )
     ...
 ```

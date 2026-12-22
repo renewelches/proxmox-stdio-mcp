@@ -27,6 +27,7 @@ from mcp.types import TextContent
 from proxmoxer.core import ResourceException
 
 import proxmox_mcp.guests as guests
+import proxmox_mcp.resources.guest_basics as guest_basics
 import proxmox_mcp.resources.guests as resources_guests
 import proxmox_mcp.resources.infra as resources_infra
 import proxmox_mcp.resources.nodes as nodes
@@ -274,13 +275,18 @@ async def _run() -> int:
     api_module.create_proxmox_client = lambda: fake
     token = None
     async with Client(mcp) as client:
-        result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
+        result = await client.call_tool(
+            "guest_power_off", {"node": "pve", "vmid": 100, "kind": "qemu", "action": "stop"}
+        )
         text = await _text(result)
         if not (result.is_error and "CONFIRMATION REQUIRED" in text):
-            print(f"error: vm_stop did not require confirmation: {text!r}", file=sys.stderr)
+            print(
+                f"error: guest_power_off did not require confirmation: {text!r}",
+                file=sys.stderr,
+            )
             return 1
         if counter["stops"] != 0:
-            print("error: vm_stop touched Proxmox before confirmation", file=sys.stderr)
+            print("error: guest_power_off touched Proxmox before confirmation", file=sys.stderr)
             return 1
         match = re.search(r"confirm_token='([^']+)'", text)
         if not match:
@@ -289,24 +295,28 @@ async def _run() -> int:
         token = match.group(1)
 
         result = await client.call_tool(
-            "vm_stop", {"node": "pve", "vmid": 100, "confirm_token": token}
+            "guest_power_off",
+            {"node": "pve", "vmid": 100, "kind": "qemu", "action": "stop", "confirm_token": token},
         )
         text = await _text(result)
         if result.is_error:
-            print(f"error: confirmed vm_stop failed: {text!r}", file=sys.stderr)
+            print(f"error: confirmed guest_power_off failed: {text!r}", file=sys.stderr)
             return 1
         if counter["stops"] != 1:
-            print("error: confirmed vm_stop did not run", file=sys.stderr)
+            print("error: confirmed guest_power_off did not run", file=sys.stderr)
             return 1
 
         result = await client.call_tool(
-            "vm_stop", {"node": "pve", "vmid": 100, "confirm_token": token}
+            "guest_power_off",
+            {"node": "pve", "vmid": 100, "kind": "qemu", "action": "stop", "confirm_token": token},
         )
         if not result.is_error:
             print("error: reused confirm token was accepted", file=sys.stderr)
             return 1
 
-        result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
+        result = await client.call_tool(
+            "guest_power_off", {"node": "pve", "vmid": 100, "kind": "qemu", "action": "stop"}
+        )
         text = await _text(result)
         match = re.search(r"confirm_token='([^']+)'", text)
         if not match:
@@ -314,13 +324,49 @@ async def _run() -> int:
             return 1
         token2 = match.group(1)
         result = await client.call_tool(
-            "vm_stop", {"node": "pve", "vmid": 101, "confirm_token": token2}
+            "guest_power_off",
+            {"node": "pve", "vmid": 101, "kind": "qemu", "action": "stop", "confirm_token": token2},
         )
         if not result.is_error:
             print("error: token for vmid 100 was accepted for vmid 101", file=sys.stderr)
             return 1
         if counter["stops"] != 1:
             print("error: mismatched token ran the stop", file=sys.stderr)
+            return 1
+
+        # A token issued for shutdown is refused when replayed for a stop.
+        result = await client.call_tool(
+            "guest_power_off",
+            {"node": "pve", "vmid": 100, "kind": "qemu", "action": "shutdown"},
+        )
+        text = await _text(result)
+        if not (result.is_error and "CONFIRMATION REQUIRED" in text):
+            print(
+                f"error: guest_power_off shutdown did not require confirmation: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        match = re.search(r"confirm_token='([^']+)'", text)
+        if not match:
+            print(f"error: no confirm token for shutdown check: {text!r}", file=sys.stderr)
+            return 1
+        shutdown_token = match.group(1)
+        stops_before = counter["stops"]
+        result = await client.call_tool(
+            "guest_power_off",
+            {
+                "node": "pve",
+                "vmid": 100,
+                "kind": "qemu",
+                "action": "stop",
+                "confirm_token": shutdown_token,
+            },
+        )
+        if not result.is_error:
+            print("error: shutdown token was accepted for a stop", file=sys.stderr)
+            return 1
+        if counter["stops"] != stops_before:
+            print("error: stop replay with a shutdown token touched Proxmox", file=sys.stderr)
             return 1
 
     # Elicitation path.
@@ -333,7 +379,9 @@ async def _run() -> int:
     guests.create_proxmox_client = lambda: fake
     api_module.create_proxmox_client = lambda: fake
     async with Client(mcp, elicitation_callback=decline, mode="legacy") as client:
-        result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
+        result = await client.call_tool(
+            "guest_power_off", {"node": "pve", "vmid": 100, "kind": "qemu", "action": "stop"}
+        )
         text = await _text(result)
         if not (result.is_error and "Cancelled" in text):
             print(f"error: declined elicitation was not refused: {text!r}", file=sys.stderr)
@@ -343,13 +391,53 @@ async def _run() -> int:
             return 1
 
     async with Client(mcp, elicitation_callback=accept, mode="legacy") as client:
-        result = await client.call_tool("vm_stop", {"node": "pve", "vmid": 100})
+        result = await client.call_tool(
+            "guest_power_off", {"node": "pve", "vmid": 100, "kind": "qemu", "action": "stop"}
+        )
         text = await _text(result)
         if result.is_error:
             print(f"error: accepted elicitation failed: {text!r}", file=sys.stderr)
             return 1
         if counter["stops"] != 2:
             print("error: accepted elicitation did not run the stop", file=sys.stderr)
+            return 1
+
+    # kind="bogus" is rejected before any client is created.
+    client_calls = {"n": 0}
+
+    def _counting_client():
+        client_calls["n"] += 1
+        return fake
+
+    guests.create_proxmox_client = _counting_client
+    guest_basics.create_proxmox_client = _counting_client
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "guest_power_off",
+            {"node": "pve", "vmid": 100, "kind": "bogus", "action": "stop"},
+        )
+        text = await _text(result)
+        if not (result.is_error and "bogus" in text):
+            print(
+                f"error: guest_power_off with kind=bogus was not refused: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        result = await client.call_tool(
+            "get_guest_status", {"node": "pve", "kind": "bogus", "vmid": "100"}
+        )
+        text = await _text(result)
+        if not (result.is_error and "bogus" in text):
+            print(
+                f"error: get_guest_status with kind=bogus was not refused: {text!r}",
+                file=sys.stderr,
+            )
+            return 1
+        if client_calls["n"] != 0:
+            print(
+                f"error: kind validation created a client {client_calls['n']} time(s)",
+                file=sys.stderr,
+            )
             return 1
 
     # Guest management checks (fake proxmox, no network).
@@ -637,6 +725,7 @@ async def _run() -> int:
 
     # Restore the previous patches for the later checks.
     guests.create_proxmox_client = lambda: fake
+    guest_basics.create_proxmox_client = lambda: fake
     resources_guests.create_proxmox_client = lambda: fake
     tools_guests.create_proxmox_client = lambda: fake
     resources_infra.create_proxmox_client = lambda: fake
@@ -793,10 +882,14 @@ async def _run() -> int:
     os.environ["PROXMOX_MCP_READ_ONLY"] = "true"
     try:
         async with Client(mcp) as client:
-            result = await client.call_tool("vm_start", {"node": "pve", "vmid": 100})
+            result = await client.call_tool(
+                "guest_power_on",
+                {"node": "pve", "vmid": 100, "kind": "qemu", "action": "start"},
+            )
             if not result.is_error:
                 print(
-                    "error: vm_start was not refused under PROXMOX_MCP_READ_ONLY", file=sys.stderr
+                    "error: guest_power_on was not refused under PROXMOX_MCP_READ_ONLY",
+                    file=sys.stderr,
                 )
                 return 1
     finally:

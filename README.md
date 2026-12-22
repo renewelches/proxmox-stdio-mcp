@@ -263,16 +263,16 @@ For listing and inspecting nodes, VMs, and containers:
 
 | Permission        | Path               | Used By                                                                              |
 | ----------------- | ------------------ | ------------------------------------------------------------------------------------ |
-| `Sys.Audit`       | `/`                | `proxmox://nodes`, `proxmox://cluster/status`, `proxmox://lxc`, `proxmox://qemu`    |
+| `Sys.Audit`       | `/`                | `proxmox://nodes`, `proxmox://cluster/status`, `proxmox://guests/{kind}`           |
 | `Sys.Audit`       | `/nodes/{node}`    | `proxmox://nodes/{node}/status`, `.../hosts`, `.../hardware`, `.../network`          |
 | `Datastore.Audit` | `/storage/{storage}` | `proxmox://nodes/{node}/storage`                                                   |
-| `VM.Audit`        | `/vms/{vmid}`      | `proxmox://nodes/{node}/lxc`, `.../lxc/{vmid}/status`, `.../lxc/{vmid}/config`, same for qemu |
+| `VM.Audit`        | `/vms/{vmid}`      | `proxmox://nodes/{node}/guests/{kind}`, `.../{kind}/{vmid}/status`, `.../{kind}/{vmid}/config` |
 
 ### Lifecycle Management (Start/Stop/Reboot)
 
 | Permission     | Path          | Used By                                                                                                                                                          |
 | -------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VM.PowerMgmt` | `/vms/{vmid}` | `lxc_start`, `lxc_stop`, `lxc_shutdown`, `lxc_suspend`, `lxc_resume`, `lxc_reboot`, `vm_start`, `vm_stop`, `vm_shutdown`, `vm_suspend`, `vm_resume`, `vm_reboot` |
+| `VM.PowerMgmt` | `/vms/{vmid}` | `guest_power_on`, `guest_power_off` |
 
 ### Guest Management
 
@@ -382,14 +382,10 @@ Each one is **also registered as a tool** under its function name. Claude Deskto
 | `proxmox://access/groups` | `get_groups` |
 | `proxmox://access/roles` | `get_roles` |
 | `proxmox://access/acl` | `get_acl` |
-| `proxmox://nodes/{node}/lxc` | `get_node_lxcs` |
-| `proxmox://lxc` | `get_all_lxcs` |
-| `proxmox://nodes/{node}/lxc/{vmid}/status` | `get_lxc_status` |
-| `proxmox://nodes/{node}/lxc/{vmid}/config` | `get_lxc_config` |
-| `proxmox://nodes/{node}/qemu` | `get_node_vms` |
-| `proxmox://qemu` | `get_all_vms` |
-| `proxmox://nodes/{node}/qemu/{vmid}/status` | `get_vm_status` |
-| `proxmox://nodes/{node}/qemu/{vmid}/config` | `get_vm_config` |
+| `proxmox://nodes/{node}/guests/{kind}` | `get_node_guests` |
+| `proxmox://guests/{kind}` | `get_all_guests` |
+| `proxmox://nodes/{node}/{kind}/{vmid}/status` | `get_guest_status` |
+| `proxmox://nodes/{node}/{kind}/{vmid}/config` | `get_guest_config` |
 | `proxmox://nodes/{node}/{kind}/{vmid}/snapshots` | `get_guest_snapshots` |
 | `proxmox://nodes/{node}/{kind}/{vmid}/pending` | `get_guest_pending` |
 | `proxmox://nodes/{node}/{kind}/{vmid}/rrd/{timeframe}` | `get_guest_rrd` |
@@ -402,18 +398,8 @@ Each one is **also registered as a tool** under its function name. Claude Deskto
 
 | Tool | Description |
 | ---- | ----------- |
-| `lxc_start` | Start an LXC container |
-| `lxc_stop` (confirm) | Hard stop an LXC container |
-| `lxc_shutdown` (confirm) | Graceful shutdown of an LXC container |
-| `lxc_suspend` (confirm) | Suspend (freeze) an LXC container |
-| `lxc_resume` | Resume a suspended LXC container |
-| `lxc_reboot` (confirm) | Reboot an LXC container |
-| `vm_start` | Start a QEMU VM |
-| `vm_stop` (confirm) | Hard stop a QEMU VM |
-| `vm_shutdown` (confirm) | Graceful shutdown of a QEMU VM |
-| `vm_suspend` (confirm) | Suspend a QEMU VM |
-| `vm_resume` | Resume a suspended QEMU VM |
-| `vm_reboot` (confirm) | Reboot a QEMU VM |
+| `guest_power_on` | Power on a stopped guest (action: start) or resume a suspended one (action: resume) |
+| `guest_power_off` (confirm) | Hard-stop (action: stop), gracefully shut down (action: shutdown), suspend (action: suspend) or reboot (action: reboot) a guest |
 
 ### Guest Management
 
@@ -494,6 +480,34 @@ Seven prompts are registered for common operations:
 | `backup_and_restore_test` | `node`, `vmid`, `kind` (default `qemu`), `storage` (default `local`) | Back up in snapshot mode and restore to a fresh VMID as a test |
 | `capacity_report` | — | Read-only per-node capacity and overcommit report |
 | `troubleshoot_guest` | `node`, `vmid`, `kind` (default `qemu`) | Read-only diagnosis of a guest (status, config, RRD, tasks, syslog, firewall) |
+
+## Upgrading from 0.3.x
+
+0.4.0 merges the QEMU/LXC near-duplicate tools into kind-taking tools. Tool
+names changed — update prompts, scripts and MCP configs that name them.
+
+| 0.3.x tool | 0.4.0 replacement |
+| --- | --- |
+| `lxc_start` | `guest_power_on` (action: start, kind: lxc) |
+| `lxc_resume` | `guest_power_on` (action: resume, kind: lxc) |
+| `vm_start` | `guest_power_on` (action: start, kind: qemu) |
+| `vm_resume` | `guest_power_on` (action: resume, kind: qemu) |
+| `lxc_stop` | `guest_power_off` (action: stop, kind: lxc) |
+| `vm_stop` | `guest_power_off` (action: stop, kind: qemu) |
+| `lxc_shutdown` | `guest_power_off` (action: shutdown, kind: lxc) |
+| `vm_shutdown` | `guest_power_off` (action: shutdown, kind: qemu) |
+| `lxc_suspend` | `guest_power_off` (action: suspend, kind: lxc) |
+| `vm_suspend` | `guest_power_off` (action: suspend, kind: qemu) |
+| `lxc_reboot` | `guest_power_off` (action: reboot, kind: lxc) |
+| `vm_reboot` | `guest_power_off` (action: reboot, kind: qemu) |
+| `get_lxc_status` | `get_guest_status` (kind: lxc) — resource `proxmox://nodes/{node}/{kind}/{vmid}/status` |
+| `get_vm_status` | `get_guest_status` (kind: qemu) — resource `proxmox://nodes/{node}/{kind}/{vmid}/status` |
+| `get_lxc_config` | `get_guest_config` (kind: lxc) — resource `proxmox://nodes/{node}/{kind}/{vmid}/config` |
+| `get_vm_config` | `get_guest_config` (kind: qemu) — resource `proxmox://nodes/{node}/{kind}/{vmid}/config` |
+| `get_node_lxcs` | `get_node_guests` (kind: lxc) — resource `proxmox://nodes/{node}/guests/{kind}` |
+| `get_node_vms` | `get_node_guests` (kind: qemu) — resource `proxmox://nodes/{node}/guests/{kind}` |
+| `get_all_lxcs` | `get_all_guests` (kind: lxc) — resource `proxmox://guests/{kind}` |
+| `get_all_vms` | `get_all_guests` (kind: qemu) — resource `proxmox://guests/{kind}` |
 
 ## Security Notes
 

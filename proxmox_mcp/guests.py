@@ -45,7 +45,7 @@ async def guest_preview(
     return await anyio.to_thread.run_sync(_build)
 
 
-def guest_api(proxmox: ProxmoxAPI, node: str, kind: str, vmid: int):
+def guest_api(proxmox: ProxmoxAPI, node: str, kind: str, vmid: int | str):
     """Return the proxmoxer resource for a guest (qemu or lxc)."""
     if kind == "lxc":
         return proxmox.nodes(node).lxc(vmid)
