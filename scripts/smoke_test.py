@@ -34,9 +34,11 @@ import proxmox_mcp.resources.nodes as nodes
 import proxmox_mcp.tools.api as api_module
 import proxmox_mcp.tools.guests as tools_guests
 import proxmox_mcp.tools.infra as tools_infra
+from proxmox_mcp.prompts import PROMPT_TOOLS
 from proxmox_mcp.safety import redact
 from proxmox_mcp.schema import match_path
-from proxmox_mcp.server import mcp
+from proxmox_mcp.server import create_server
+from proxmox_mcp.toolsets import ConfigError, registered_tool_names
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "apidoc_min.js")
 
@@ -156,12 +158,21 @@ async def _text(result) -> str:
 
 
 async def _run() -> int:
+    mcp = create_server()
     tools = {t.name: t for t in await mcp.list_tools()}
     resources = {r.name for r in await mcp.list_resources()}
     resources |= {r.name for r in await mcp.list_resource_templates()}
 
     if not tools or not resources:
         print("error: server registered no tools or no resources", file=sys.stderr)
+        return 1
+
+    # The default server (toolsets unset, read-only unset) registers the full set.
+    if len(tools) != 81:
+        print(f"error: expected 81 tools, got {len(tools)}", file=sys.stderr)
+        return 1
+    if len(resources) != 39:
+        print(f"error: expected 39 resources, got {len(resources)}", file=sys.stderr)
         return 1
 
     missing = sorted(resources - set(tools))
@@ -242,6 +253,9 @@ async def _run() -> int:
     if missing_prompts:
         print(f"error: prompts not registered: {missing_prompts}", file=sys.stderr)
         return 1
+    if len(prompt_names) != 7:
+        print(f"error: expected 7 prompts, got {len(prompt_names)}", file=sys.stderr)
+        return 1
     tool_names = set(tools)
     prompt_word = re.compile(
         r"\b(?:get|guest|vm|lxc|node|api|storage|firewall|ha|acl|list|refresh)_[a-z_]+\b"
@@ -259,6 +273,18 @@ async def _run() -> int:
         if invented:
             print(
                 f"error: prompt {prompt_name} names unregistered tools: {invented}",
+                file=sys.stderr,
+            )
+            return 1
+        # The prompt's declared tools must cover every name it renders.
+        declared = PROMPT_TOOLS.get(prompt_name)
+        if declared is None:
+            print(f"error: prompt {prompt_name} has no PROMPT_TOOLS entry", file=sys.stderr)
+            return 1
+        undeclared = sorted(set(prompt_word.findall(prompt_text)) - declared)
+        if undeclared:
+            print(
+                f"error: prompt {prompt_name} renders tools it does not declare: {undeclared}",
                 file=sys.stderr,
             )
             return 1
@@ -895,11 +921,217 @@ async def _run() -> int:
     finally:
         os.environ.pop("PROXMOX_MCP_READ_ONLY", None)
 
+    # Toolset / read-only matrix. Each case builds a fresh server with the env
+    # set and restores the env afterwards.
+    saved_toolsets = os.environ.get("PROXMOX_MCP_TOOLSETS")
+    saved_read_only = os.environ.get("PROXMOX_MCP_READ_ONLY")
+    matrix_lines = [
+        f"unset={len(tools)} tools/{len(resources)} resources/{len(sample_prompts)} prompts"
+    ]
+
+    def _set_matrix_env(toolsets, read_only):
+        if toolsets is None:
+            os.environ.pop("PROXMOX_MCP_TOOLSETS", None)
+        else:
+            os.environ["PROXMOX_MCP_TOOLSETS"] = toolsets
+        if read_only is None:
+            os.environ.pop("PROXMOX_MCP_READ_ONLY", None)
+        else:
+            os.environ["PROXMOX_MCP_READ_ONLY"] = read_only
+
+    async def _matrix_counts(server):
+        names = registered_tool_names(server)
+        resources_ = {r.name for r in await server.list_resources()}
+        resources_ |= {r.name for r in await server.list_resource_templates()}
+        prompts_ = await server.list_prompts()
+        return names, resources_, prompts_
+
+    def _counts_line(label, names, resources_, prompts_):
+        return f"{label}={len(names)} tools/{len(resources_)} resources/{len(prompts_)} prompts"
+
+    async def _matrix_dual_registration(label, names, resources_, prompts_):
+        missing_ = sorted(resources_ - names)
+        if missing_:
+            print(
+                f"error: {label}: resources not also registered as tools: {missing_}",
+                file=sys.stderr,
+            )
+            return 1
+        for prompt in prompts_:
+            declared = PROMPT_TOOLS.get(prompt.name)
+            if declared is None:
+                print(
+                    f"error: {label}: prompt {prompt.name} has no PROMPT_TOOLS entry",
+                    file=sys.stderr,
+                )
+                return 1
+            undeclared = sorted(declared - names)
+            if undeclared:
+                print(
+                    f"error: {label}: prompt {prompt.name} declares "
+                    f"unregistered tools: {undeclared}",
+                    file=sys.stderr,
+                )
+                return 1
+        return 0
+
+    try:
+        # Unknown names raise ConfigError naming the unknown one and the valid list.
+        for value in ("bogus", "power,bogus"):
+            _set_matrix_env(value, None)
+            try:
+                create_server()
+            except ConfigError as exc:
+                msg = str(exc)
+                if "bogus" not in msg:
+                    print(
+                        f"error: {value!r}: error names no unknown toolset: {msg!r}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                valid_list = "api, core, guests, infra, power, updates, all"
+                if "Valid:" not in msg or valid_list not in msg:
+                    print(
+                        f"error: {value!r}: error lists wrong valid names: {msg!r}", file=sys.stderr
+                    )
+                    return 1
+            else:
+                print(
+                    f"error: {value!r}: create_server() did not raise ConfigError", file=sys.stderr
+                )
+                return 1
+
+        # "power": core tools + the power tools.
+        _set_matrix_env("core", None)
+        core_names, _, _ = await _matrix_counts(create_server())
+        _set_matrix_env("power", None)
+        power_names, power_resources, power_prompts = await _matrix_counts(create_server())
+        if not {"guest_power_on", "guest_power_off"} <= power_names:
+            print("error: power toolset missing guest_power_on/guest_power_off", file=sys.stderr)
+            return 1
+        if any(n.startswith("api_") for n in power_names):
+            print("error: power toolset registered api tools", file=sys.stderr)
+            return 1
+        if "guest_create" in power_names:
+            print("error: power toolset registered guest_create", file=sys.stderr)
+            return 1
+        if any(n.startswith("storage_") for n in power_names):
+            print("error: power toolset registered storage tools", file=sys.stderr)
+            return 1
+        if power_names != core_names | {"guest_power_on", "guest_power_off"}:
+            print(
+                f"error: power toolset tools mismatch: {sorted(power_names)}",
+                file=sys.stderr,
+            )
+            return 1
+        if await _matrix_dual_registration("power", power_names, power_resources, power_prompts):
+            return 1
+        matrix_lines.append(_counts_line("power", power_names, power_resources, power_prompts))
+
+        # " Power , API " behaves exactly like "power,api".
+        _set_matrix_env(" Power , API ", None)
+        spaced_server = create_server()
+        spaced_names, spaced_resources, spaced_prompts = await _matrix_counts(spaced_server)
+        _set_matrix_env("power,api", None)
+        expected_names, _, _ = await _matrix_counts(create_server())
+        if spaced_names != expected_names:
+            print(
+                f"error: ' Power , API ' tools differ from 'power,api': {sorted(spaced_names)}",
+                file=sys.stderr,
+            )
+            return 1
+        if await _matrix_dual_registration(
+            "power,api", spaced_names, spaced_resources, spaced_prompts
+        ):
+            return 1
+        matrix_lines.append(
+            _counts_line("power,api", spaced_names, spaced_resources, spaced_prompts)
+        )
+
+        # "api,infra": api + infra tools, no guest power tool.
+        _set_matrix_env("api,infra", None)
+        infra_server = create_server()
+        infra_names, infra_resources, infra_prompts = await _matrix_counts(infra_server)
+        if "api_call" not in infra_names:
+            print("error: api,infra toolset missing api_call", file=sys.stderr)
+            return 1
+        if "storage_create" not in infra_names:
+            print("error: api,infra toolset missing storage_create", file=sys.stderr)
+            return 1
+        if "guest_power_off" in infra_names:
+            print("error: api,infra toolset registered guest_power_off", file=sys.stderr)
+            return 1
+        if await _matrix_dual_registration(
+            "api,infra", infra_names, infra_resources, infra_prompts
+        ):
+            return 1
+        matrix_lines.append(_counts_line("api,infra", infra_names, infra_resources, infra_prompts))
+
+        # "all" and "" give the same tool set as unset.
+        unset_names = set(tools)
+        for value in ("all", ""):
+            _set_matrix_env(value, None)
+            all_server = create_server()
+            all_names, all_resources, all_prompts = await _matrix_counts(all_server)
+            if all_names != unset_names:
+                print(
+                    f"error: toolset {value!r} tools differ from unset: {sorted(all_names)}",
+                    file=sys.stderr,
+                )
+                return 1
+            if await _matrix_dual_registration(
+                f"toolset {value!r}", all_names, all_resources, all_prompts
+            ):
+                return 1
+            matrix_lines.append(
+                _counts_line(value or "<empty>", all_names, all_resources, all_prompts)
+            )
+
+        # Read-only mode: write tools hidden, reads kept, resources unchanged.
+        _set_matrix_env(None, "true")
+        read_only_server = create_server()
+        ro_names, ro_resources, ro_prompts = await _matrix_counts(read_only_server)
+        ro_tools = await read_only_server.list_tools()
+        for tool in ro_tools:
+            annotations = tool.annotations
+            if annotations is None or annotations.read_only_hint is not True:
+                print(
+                    f"error: read-only server kept non-read-only tool {tool.name}", file=sys.stderr
+                )
+                return 1
+        for name in ("guest_power_off", "guest_power_on", "api_call", "node_apt_update"):
+            if name in ro_names:
+                print(f"error: read-only server still registers {name}", file=sys.stderr)
+                return 1
+        for name in ("api_get", "get_nodes"):
+            if name not in ro_names:
+                print(f"error: read-only server lost {name}", file=sys.stderr)
+                return 1
+        if len(ro_resources) != len(resources):
+            print(
+                f"error: read-only server lost resources: {len(ro_resources)} != {len(resources)}",
+                file=sys.stderr,
+            )
+            return 1
+        if await _matrix_dual_registration("read-only", ro_names, ro_resources, ro_prompts):
+            return 1
+        matrix_lines.append(_counts_line("read-only", ro_names, ro_resources, ro_prompts))
+    finally:
+        if saved_toolsets is None:
+            os.environ.pop("PROXMOX_MCP_TOOLSETS", None)
+        else:
+            os.environ["PROXMOX_MCP_TOOLSETS"] = saved_toolsets
+        if saved_read_only is None:
+            os.environ.pop("PROXMOX_MCP_READ_ONLY", None)
+        else:
+            os.environ["PROXMOX_MCP_READ_ONLY"] = saved_read_only
+
     print(
         f"ok: version {expected}, {len(tools)} tools, {len(resources)} resources, "
         "errors surface, confirm guard ok, "
         f"{len(sample_prompts)} workflow prompts ok"
     )
+    print(f"ok: toolsets matrix: {'; '.join(matrix_lines)}")
     return 0
 
 

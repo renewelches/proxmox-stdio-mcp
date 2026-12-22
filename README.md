@@ -12,7 +12,7 @@ An STDIO-based [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 
 - **Generic API Access** — Search, describe, and call any endpoint from the cluster's own API schema
 - **Confirmation for every destructive action** — Native elicitation dialog where the client supports it, otherwise a one-time confirm token
 - **Workflow prompts** — Seven built-in prompts for common operations (health check, safe guest update, snapshot before change, migrate, backup/restore test, capacity report, troubleshoot)
-- **Read-only mode** — `PROXMOX_MCP_READ_ONLY=true` refuses every mutating tool
+- **Read-only mode** — `PROXMOX_MCP_READ_ONLY=true` hides every write tool at startup (not just refuses it)
 - **Task Tracking** — Monitor long-running operations (updates, reboots, etc.)
 - **Human-Readable Output** — Byte values (memory, disk) are automatically converted to GB/MB/KB
 
@@ -64,8 +64,31 @@ uv run proxmox-mcp
 | `PROXMOX_TOKEN_SECRET` | Auth     | API token secret                                                      |
 | `PROXMOX_VERIFY_SSL`   | No       | SSL verification: `true` or `false` (default: `true`). Prefer `REQUESTS_CA_BUNDLE` over `false` |
 | `REQUESTS_CA_BUNDLE`   | No       | PEM file with the CA that signed the cluster's certificate (see below) |
-| `PROXMOX_MCP_READ_ONLY` | No      | `true` refuses every mutating tool (default: unset, writes allowed)   |
+| `PROXMOX_MCP_TOOLSETS` | No      | Comma-separated tool groups to register (default: unset = all groups; see Toolsets) |
+| `PROXMOX_MCP_READ_ONLY` | No      | `true` hides every write tool (not just refuses it); resources stay (default: unset, writes allowed) |
 | `PROXMOX_APIDOC_PATH`  | No       | Local `apidoc.js` or JSON schema, used instead of fetching from the cluster |
+
+### Toolsets
+
+The server registers the tools of a set of groups. `PROXMOX_MCP_TOOLSETS` is a
+comma-separated, case-insensitive list of group names with optional whitespace;
+unset, empty, or `all` registers every group. `core` is always on. An unknown
+group name stops the server at startup with a clear error and exit code 2.
+
+| Group | Tools (count) |
+| ----- | ------------- |
+| `core` (always on) | `get_all_guests`, `get_cluster_status`, `get_guest_config`, `get_guest_status`, `get_node_guests`, `get_node_hardware`, `get_node_hosts`, `get_node_networks`, `get_node_status`, `get_node_storage`, `get_nodes`, `get_task_log`, `get_task_status`, `list_node_tasks` (14) |
+| `power` | `guest_power_off`, `guest_power_on` (2) |
+| `guests` | `get_backup_jobs`, `get_guest_pending`, `get_guest_rrd`, `get_guest_snapshots`, `get_next_vmid`, `get_storage_content`, `guest_backup`, `guest_clone`, `guest_config_set`, `guest_convert_to_template`, `guest_create`, `guest_delete`, `guest_disk_move`, `guest_disk_resize`, `guest_migrate`, `guest_restore`, `guest_snapshot_create`, `guest_snapshot_delete`, `guest_snapshot_rollback` (19) |
+| `infra` | `acl_update`, `firewall_rule_create`, `firewall_rule_delete`, `firewall_rule_update`, `get_acl`, `get_ceph_status`, `get_cluster_log`, `get_cluster_resources`, `get_firewall_aliases`, `get_firewall_ipsets`, `get_firewall_options`, `get_firewall_rules`, `get_groups`, `get_ha_resources`, `get_ha_status`, `get_node_certificates`, `get_node_disks`, `get_node_services`, `get_node_subscription`, `get_node_syslog`, `get_pools`, `get_roles`, `get_sdn_vnets`, `get_sdn_zones`, `get_users`, `ha_resource_add`, `ha_resource_remove`, `node_network_apply`, `node_network_create`, `node_network_delete`, `node_network_revert`, `node_network_update`, `node_power`, `node_service_action`, `storage_create`, `storage_delete`, `storage_update` (37) |
+| `updates` | `lxc_exec_update`, `node_apt_list_upgrades`, `node_apt_update`, `refresh_apt_index_all_nodes`, `vm_exec_update` (5) |
+| `api` | `api_call`, `api_describe`, `api_get`, `api_search` (4) |
+
+`core` is always registered, so `PROXMOX_MCP_TOOLSETS=power` gives you `core` plus the `power` tools.
+
+Claude Code defers tool definitions through tool search, so the default (all) is fine there. Clients without tool search — Claude Desktop, Cursor — should use a smaller set, e.g. `PROXMOX_MCP_TOOLSETS=core,power,api`, to keep the tool list manageable.
+
+In read-only mode (`PROXMOX_MCP_READ_ONLY=true`) every tool whose annotations are not read-only is hidden at startup — not merely refused. Resources stay, since they are reads. The confirmation guard still refuses any mutating call that slips through.
 
 ### Generic API Schema
 
@@ -513,7 +536,7 @@ names changed — update prompts, scripts and MCP configs that name them.
 ## Security Notes
 
 - **Confirmation guard**: Destructive tools (and every `api_call`) run behind a confirmation guard — native elicitation where the client supports it, otherwise a one-time `confirm_token` bound to the exact tool and arguments.
-- **Read-only mode**: Set `PROXMOX_MCP_READ_ONLY=true` to refuse every mutating tool.
+- **Read-only mode**: Set `PROXMOX_MCP_READ_ONLY=true` to hide every write tool at startup (not just refuse it). Resources stay, since they are reads; the confirmation guard still refuses any mutating call that slips through.
 - **Denylist**: Ticket/proxy endpoints, agent exec and file access, `/nodes/{node}/execute`, password and TFA, and token creation are refused even with confirmation.
 - **Redaction**: Secrets (tickets, CSRF tokens, passwords, private keys, token values) are redacted in all responses, including the access/user/group/role/ACL reads.
 - **Command Whitelist**: The `lxc_exec_update` and `vm_exec_update` tools only allow these commands:
