@@ -263,7 +263,8 @@ For listing and inspecting nodes, VMs, and containers:
 
 | Permission        | Path               | Used By                                                                              |
 | ----------------- | ------------------ | ------------------------------------------------------------------------------------ |
-| `Sys.Audit`       | `/`                | `proxmox://nodes`, `proxmox://cluster/status`, `proxmox://guests/{kind}`           |
+| `Sys.Audit`       | `/`                | `proxmox://nodes`, `proxmox://cluster/status`                                        |
+| `VM.Audit`        | `/`                | `proxmox://guests/{kind}`                                                            |
 | `Sys.Audit`       | `/nodes/{node}`    | `proxmox://nodes/{node}/status`, `.../hosts`, `.../hardware`, `.../network`          |
 | `Datastore.Audit` | `/storage/{storage}` | `proxmox://nodes/{node}/storage`                                                   |
 | `VM.Audit`        | `/vms/{vmid}`      | `proxmox://nodes/{node}/guests/{kind}`, `.../{kind}/{vmid}/status`, `.../{kind}/{vmid}/config` |

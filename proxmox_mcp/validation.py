@@ -10,6 +10,13 @@ CONFIG_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 VMID_RE = re.compile(r"^[0-9]+$")
 
 
+def validate_kind(kind: str) -> str:
+    """Validate a guest kind ("qemu" or "lxc") and return it."""
+    if kind not in ("qemu", "lxc"):
+        raise ProxmoxError(f"Invalid guest kind {kind!r}: expected 'qemu' or 'lxc'")
+    return kind
+
+
 def validate_path_piece(value: str, what: str) -> str:
     """Validate a path piece (storage, iface, sid, service, node, ...)."""
     if not isinstance(value, str) or not PATH_PIECE_RE.fullmatch(value):

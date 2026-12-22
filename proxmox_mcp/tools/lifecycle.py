@@ -9,6 +9,7 @@ from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import destructive, ensure_writable, mutating, require_confirmation
 from proxmox_mcp.errors import ProxmoxError, handle_proxmox_error
 from proxmox_mcp.guests import guest_api, guest_preview, task_json
+from proxmox_mcp.validation import validate_kind
 
 _PERM = '["perm", "/vms/{vmid}", ["VM.PowerMgmt"]]'
 
@@ -26,11 +27,6 @@ _ACTION_LABELS = {
     "reboot": "Reboot",
 }
 _KIND_LABELS = {"qemu": "VM", "lxc": "LXC"}
-
-
-def _validate_kind(kind: str) -> None:
-    if kind not in ("qemu", "lxc"):
-        raise ProxmoxError(f"Invalid guest kind {kind!r}: expected 'qemu' or 'lxc'")
 
 
 def register(mcp: MCPServer) -> None:
@@ -60,7 +56,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        _validate_kind(kind)
+        validate_kind(kind)
         if action not in ("start", "resume"):
             raise ProxmoxError(f"Invalid action {action!r}: expected 'start' or 'resume'")
         ensure_writable()
@@ -98,7 +94,7 @@ def register(mcp: MCPServer) -> None:
         Returns the task UPID for tracking the operation.
         Permission required: VM.PowerMgmt on /vms/{vmid}
         """
-        _validate_kind(kind)
+        validate_kind(kind)
         if action not in _EFFECTS:
             raise ProxmoxError(f"Invalid action {action!r}: expected one of {', '.join(_EFFECTS)}")
         proxmox, preview = await guest_preview(node, vmid, kind, _EFFECTS[action])

@@ -6,18 +6,13 @@ from mcp.server.mcpserver import MCPServer
 
 from proxmox_mcp.auth import create_proxmox_client
 from proxmox_mcp.confirm import READ
-from proxmox_mcp.errors import ProxmoxError, handle_proxmox_error
+from proxmox_mcp.errors import handle_proxmox_error
 from proxmox_mcp.formatting import format_response
 from proxmox_mcp.guests import guest_api
+from proxmox_mcp.validation import validate_kind
 
 _VMS_AUDIT = '["perm", "/vms/{vmid}", ["VM.Audit"]]'
 _CLUSTER_AUDIT = '["perm", "/", ["VM.Audit"]]'
-
-
-def _validate_kind(kind: str) -> str:
-    if kind not in ("qemu", "lxc"):
-        raise ProxmoxError(f"Invalid guest kind {kind!r}: expected 'qemu' or 'lxc'")
-    return kind
 
 
 def register(mcp: MCPServer) -> None:
@@ -37,7 +32,7 @@ def register(mcp: MCPServer) -> None:
         Returns the status including CPU, memory, network, and disk usage.
         Permission required: VM.Audit on /vms/{vmid}
         """
-        _validate_kind(kind)
+        kind = validate_kind(kind)
         proxmox = create_proxmox_client()
         status = guest_api(proxmox, node, kind, vmid).status.current.get()
         return json.dumps(format_response(status), indent=2)
@@ -58,7 +53,7 @@ def register(mcp: MCPServer) -> None:
         Returns the guest's configuration as JSON.
         Permission required: VM.Audit on /vms/{vmid}
         """
-        _validate_kind(kind)
+        kind = validate_kind(kind)
         proxmox = create_proxmox_client()
         config = guest_api(proxmox, node, kind, vmid).config.get()
         return json.dumps(format_response(config), indent=2)
@@ -76,7 +71,7 @@ def register(mcp: MCPServer) -> None:
         Returns a JSON list of guests.
         Permission required: VM.Audit on /vms/{vmid}
         """
-        _validate_kind(kind)
+        kind = validate_kind(kind)
         proxmox = create_proxmox_client()
         target = proxmox.nodes(node).qemu if kind == "qemu" else proxmox.nodes(node).lxc
         data = target.get()
@@ -94,7 +89,7 @@ def register(mcp: MCPServer) -> None:
         Returns a JSON object mapping node names to their guests.
         Permission required: VM.Audit on /
         """
-        _validate_kind(kind)
+        kind = validate_kind(kind)
         proxmox = create_proxmox_client()
         nodes = proxmox.nodes.get()
         result = {}
