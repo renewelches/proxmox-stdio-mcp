@@ -65,10 +65,10 @@ Always use `uv` — never `pip`. Use modern `uv` commands (`uv add`,
 (ruff, mypy, pip-audit) are in the `dev` dependency group, so `uv sync`
 installs them.
 
-There is no unit test suite. `make smoke` (`scripts/smoke_test.py`) imports
-the server and checks it without contacting Proxmox: it strips every
-`PROXMOX_*` variable and points the client at an unreachable address first.
-It fails if:
+There is no unit test suite. `make smoke` (`scripts/smoke_test.py`) builds
+the server via `create_server()` and checks it without contacting Proxmox: it
+strips every `PROXMOX_*` variable and points the client at an unreachable
+address first. It fails if:
 
 - a resource is not also registered as a tool;
 - a tool has no title, or no annotations with an explicit read-only or
@@ -78,7 +78,12 @@ It fails if:
   read-only mode);
 - the generic API layer lets a denylisted or malformed path through, or
   leaves a secret unredacted (schema from `scripts/fixtures/apidoc_min.js`);
-- a workflow prompt does not render or names a tool that does not exist;
+- a workflow prompt does not render, names a tool that does not exist, or
+  renders a tool it does not declare in `PROMPT_TOOLS`;
+- the toolset matrix is wrong: `PROXMOX_MCP_TOOLSETS` selects the expected
+  tools (an unknown group raises `ConfigError`), read-only mode hides every
+  write tool, and every matrix server still registers a tool for each
+  resource and only prompts whose declared tools are all registered;
 - a 403 no longer surfaces its permission message.
 
 Add a smoke check for every new guard or validation you write.
@@ -87,8 +92,13 @@ Add a smoke check for every new guard or validation you write.
 
 Package `proxmox_mcp/`:
 
-- `server.py` — entry point. Creates the `MCPServer` instance and registers
-  every module below.
+- `server.py` — entry point. `create_server()` reads the environment,
+  creates the `MCPServer` instance and registers the toolset groups in
+  `toolsets.GROUPS`.
+- `toolsets.py` — `GROUPS` (toolset name → the `register` functions of its
+  modules), `parse_toolsets()` (the `PROXMOX_MCP_TOOLSETS` parsing, with
+  `ConfigError`), and `registered_tools()`/`registered_tool_names()` (sync
+  tool listing via the SDK's `ToolManager`).
 - `auth.py` — builds the `ProxmoxAPI` client from env vars (password or API
   token). Password auth logs in over the network, so async code must never
   call `create_proxmox_client()` on the event loop.
@@ -110,7 +120,8 @@ Package `proxmox_mcp/`:
 - `safety.py` — the generic layer's denylist (`check_allowed`) and response
   redaction (`redact`).
 - `formatting.py` — converts raw byte/uptime values to readable strings.
-- `prompts.py` — the workflow prompts (`@mcp.prompt`).
+- `prompts.py` — the workflow prompts (`@mcp.prompt`), registered only when
+  every tool they declare in `PROMPT_TOOLS` is registered.
 - `resources/` — reads (resource + tool): `nodes`, `guest_basics` (guest
   status/config, node and cluster guest lists), `cluster`,
   `guests` (snapshots, pending config, RRD, next VMID, storage content,
@@ -123,8 +134,9 @@ Package `proxmox_mcp/`:
   `tasks` (task status/log/list) and `api` (`api_search`, `api_describe`,
   `api_get`, `api_call`).
 
-Each module in `resources/` and `tools/`, and `prompts.py`, has a
-`register(mcp)` function.
+Each module in `resources/` and `tools/` has a `register(mcp)` function.
+`prompts.register(mcp, available_tools)` takes the names of the tools that are
+registered.
 
 Outside the package:
 
@@ -248,10 +260,13 @@ first.
    `ensure_writable()` so read-only mode holds.
 3. Validate user-supplied path pieces and config keys with
    `validation.py` before building an API path.
-4. Implement `register(mcp: MCPServer)` and import/call it in `server.py`.
-5. If a workflow prompt in `prompts.py` should use the new tool, name it
-   there; prompts may only name registered tools, and any prompt that
-   changes something must tell the model to wait for confirmation.
+4. Implement `register(mcp: MCPServer)` and add the module's register
+   function to exactly one group in `toolsets.GROUPS` (core, power, guests,
+   infra, updates or api).
+5. If a workflow prompt in `prompts.py` should use the new tool, declare it
+   in that prompt's `PROMPT_TOOLS` entry (and name it there); prompts may
+   only name registered tools, and any prompt that changes something must
+   tell the model to wait for confirmation.
 
 ## Vulnerability policy
 

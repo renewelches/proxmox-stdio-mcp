@@ -28,10 +28,15 @@ class _Confirm(BaseModel):
     confirm: bool = Field(description="Set true to proceed")
 
 
+def read_only_enabled() -> bool:
+    """True when PROXMOX_MCP_READ_ONLY is set to a truthy value."""
+    value = os.environ.get("PROXMOX_MCP_READ_ONLY", "").strip().lower()
+    return value in ("true", "1", "yes")
+
+
 def ensure_writable() -> None:
     """Refuse mutating work when PROXMOX_MCP_READ_ONLY is set."""
-    value = os.environ.get("PROXMOX_MCP_READ_ONLY", "").strip().lower()
-    if value in ("true", "1", "yes"):
+    if read_only_enabled():
         raise ProxmoxError("PROXMOX_MCP_READ_ONLY is set; refusing to run a mutating tool.")
 
 
