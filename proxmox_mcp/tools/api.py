@@ -1,6 +1,6 @@
 """Schema-driven generic Proxmox API access.
 
-Curated tools (get_node_status, vm_stop, ...) are preferred when they exist;
+Curated tools (get_node_status, guest_power_off, ...) are preferred when they exist;
 these tools reach every other endpoint through the schema served by the
 cluster's own api-viewer.
 """
@@ -106,7 +106,7 @@ def register(mcp: MCPServer) -> None:
         """Search the Proxmox API schema for endpoints.
 
         Workflow: api_search, then api_describe, then api_get or api_call.
-        Curated tools (get_node_status, vm_stop, ...) are preferred when they exist.
+        Curated tools (get_node_status, guest_power_off, ...) are preferred when they exist.
 
         Args:
             query: Words to match (case-insensitive, all must match path/description)
@@ -143,7 +143,7 @@ def register(mcp: MCPServer) -> None:
         """Describe a Proxmox API endpoint from the schema.
 
         Workflow: api_search, then api_describe, then api_get or api_call.
-        Curated tools (get_node_status, vm_stop, ...) are preferred when they exist.
+        Curated tools (get_node_status, guest_power_off, ...) are preferred when they exist.
 
         Args:
             path: Template (e.g. "/nodes/{node}/status") or concrete path
@@ -206,7 +206,7 @@ def register(mcp: MCPServer) -> None:
         """Read a Proxmox API endpoint (GET) through the schema.
 
         Workflow: api_search, then api_describe, then api_get.
-        Curated tools (get_node_status, get_vm_status, ...) are preferred when they exist.
+        Curated tools (get_node_status, get_guest_status, ...) are preferred when they exist.
 
         Args:
             path: Template or concrete path (e.g. "/nodes/{node}/status" or "/nodes/pve1/status")
@@ -234,7 +234,7 @@ def register(mcp: MCPServer) -> None:
         """Call a mutating Proxmox API endpoint (POST/PUT/DELETE), always confirmed.
 
         Workflow: api_search, then api_describe, then api_call.
-        Curated tools (vm_stop, lxc_start, ...) are preferred when they exist.
+        Curated tools (guest_power_off, guest_power_on, ...) are preferred when they exist.
 
         Args:
             method: HTTP method ("POST", "PUT", or "DELETE")

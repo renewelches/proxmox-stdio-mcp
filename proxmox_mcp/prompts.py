@@ -47,15 +47,15 @@ Do not change anything."""
     def safe_guest_update(node: str, vmid: str, kind: str = "qemu") -> str:
         return f"""Update guest {kind} {vmid} on {node} safely.
 
-1. Read status and config: call get_node_status for {node}, then get_vm_config
-   (QEMU) or get_lxc_config (LXC) for the guest.
+1. Read status and config: call get_node_status for {node}, then get_guest_config
+   with kind "{kind}" for the guest.
 2. Create a snapshot with guest_snapshot_create, snapname "pre-update-<date>"
    (e.g. pre-update-2026-12-21). Track the task with get_task_status using the
    returned UPID.
 3. Run the update: vm_exec_update (QEMU) or lxc_exec_update (LXC) with command
    "apt-get update", then "apt-get upgrade -y". Track the task with get_task_status
    using the returned UPID.
-4. Verify the guest: call get_vm_status (QEMU) or get_lxc_status (LXC) for
+4. Verify the guest: call get_guest_status with kind "{kind}" for
    {node}:{vmid} and confirm it is running. Check that its services respond; if
    you cannot confirm a service responded, say so rather than claiming success.
 5. If the guest is broken, OFFER guest_snapshot_rollback (it asks for confirmation).
@@ -94,7 +94,7 @@ Do not change anything."""
 1. Check the target: call get_node_status for {target} (it must be online, with CPU
    and RAM headroom) and get_node_storage for {target} (enough storage headroom for
    the guest's disks).
-2. Check the guest: call get_vm_config (QEMU) or get_lxc_config (LXC) for
+2. Check the guest: call get_guest_config with kind "{kind}" for
    {node}:{vmid} and look for local-only disks and passthrough devices (e.g. local
    disks not on shared storage, USB/PCI passthrough). If any are found, warn the
    user and do not migrate without their explicit go-ahead.
@@ -103,7 +103,7 @@ Do not change anything."""
 4. Migrate with guest_migrate. For LXC this is a restart migration: the container
    briefly stops; say so to the user. For QEMU, online migration is live.
 5. Track the task with get_task_status using the returned UPID.
-6. Verify on the target: call get_vm_status (QEMU) or get_lxc_status (LXC) for
+6. Verify on the target: call get_guest_status with kind "{kind}" for
    {target}:{vmid} and confirm the guest is running there.
 
 {_SAFETY}"""
@@ -124,8 +124,8 @@ Do not change anything."""
 3. Call get_next_vmid for the NEW vmid for the test copy.
 4. Call guest_restore to the NEW vmid with unique=true and NEVER force over the
    original guest.
-5. Start the restored copy: vm_start (QEMU) or lxc_start (LXC), then verify it with
-   get_vm_status (QEMU) or get_lxc_status (LXC) on the target node.
+5. Start the restored copy: guest_power_on with kind "{kind}" and action "start",
+   then verify it with get_guest_status with kind "{kind}" on the target node.
 6. Then OFFER guest_delete of the test copy (it asks for confirmation; delete only
    the test copy, never the original).
 
@@ -156,8 +156,8 @@ Do not change anything."""
         return f"""Diagnose {kind} {vmid} on {node}. Read-only first;
 do not change anything without asking.
 
-1. Status and config: call get_vm_status (QEMU) or get_lxc_status (LXC) for
-   {node}:{vmid}, then get_vm_config (QEMU) or get_lxc_config (LXC), and
+1. Status and config: call get_guest_status with kind "{kind}" for
+   {node}:{vmid}, then get_guest_config with kind "{kind}", and
    get_guest_pending for {node}:{vmid}.
 2. Call get_guest_rrd for {node}:{vmid} with timeframe "hour".
 3. Call list_node_tasks for {node} and filter to tasks for this vmid; for any failed
